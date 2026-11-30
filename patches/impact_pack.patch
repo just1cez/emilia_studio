@@ -1,5 +1,5 @@
 diff --git a/modules/impact/core.py b/modules/impact/core.py
-index a75a5bf..31e4b61 100644
+index a75a5bf..e6d1dae 100644
 --- a/modules/impact/core.py
 +++ b/modules/impact/core.py
 @@ -619,6 +619,8 @@ class SAMWrapper:
@@ -11,7 +11,7 @@ index a75a5bf..31e4b61 100644
  
      def prepare_device(self):
          if self.is_auto_mode:
-@@ -626,16 +628,22 @@ class SAMWrapper:
+@@ -626,16 +628,23 @@ class SAMWrapper:
              self.safe_to_gpu.to_device(self.model, device=device)
  
      def release_device(self):
@@ -19,6 +19,7 @@ index a75a5bf..31e4b61 100644
 +        self._cached_image_ref = None
          if self.is_auto_mode:
              self.model.to(device="cpu")
++            comfy.model_management.soft_empty_cache()
  
      def predict(self, image, points, plabs, bbox, threshold):
 -        predictor = SamPredictor(self.model)
@@ -37,7 +38,7 @@ index a75a5bf..31e4b61 100644
  class SAM2Wrapper:
      def __init__(self, config, modelname, is_auto_mode, safe_to_gpu=None, device_mode="AUTO"):
          self.config = config
-@@ -780,6 +788,9 @@ def make_sam_mask(sam, segs, image, detection_hint, dilation,
+@@ -780,6 +789,9 @@ def make_sam_mask(sam, segs, image, detection_hint, dilation,
      if not hasattr(sam, 'sam_wrapper') and not isinstance(sam, SAM2Wrapper):
          raise Exception("[Impact Pack] Invalid SAMLoader is connected. Make sure 'SAMLoader (Impact)'.\nKnown issue: The ComfyUI-YOLO node overrides the SAMLoader (Impact), making it unusable. You need to uninstall ComfyUI-YOLO.\n\n\n")
  
@@ -47,7 +48,7 @@ index a75a5bf..31e4b61 100644
  
      if isinstance(sam, SAM2Wrapper):
          sam_obj = sam
-@@ -1055,6 +1066,10 @@ def make_sam_mask_segmented(sam, segs, image, detection_hint, dilation,
+@@ -1055,6 +1067,10 @@ def make_sam_mask_segmented(sam, segs, image, detection_hint, dilation,
      if not hasattr(sam, 'sam_wrapper'):
          raise Exception("[Impact Pack] Invalid SAMLoader is connected. Make sure 'SAMLoader (Impact)'.")
  

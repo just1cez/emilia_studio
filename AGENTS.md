@@ -19,7 +19,7 @@ This repository uses an **Option A** two-tier layout separating our declarative 
   - `workflows/reports/` & `workflows/WORKFLOW_DECISIONS.txt`: Historical benchmark/ablation JSON reports and architectural decision records.
   - `patches/`: `emilia_runtime_patches/` custom-node plugin (`EmiliaRelativeGarmentSEGS`, `EmiliaCheckpointConditioning`, opt-in `EmiliaGuidanceInterval`, and source-verified runtime hooks) plus `comfyui_core.patch` (7 core files), `ipadapter_plus.patch`, `impact_pack.patch`, and `impact_subpack.patch`. Base commits are pinned in `models_manifest.json`.
   - `assets/`: `official_face_center_clean.png` plus 10 crops in `assets/official_references/` (`official_face_center_clean.png`, `official_references/emilia_official_face_3q.png`, and `official_references/emilia_official_skirt_and_bodice.png` are wired into production graphs).
-  - `tests/`: 10 standalone top-level test modules (`tests/test_*.py`), `tests/conftest.py`, and 4 ComfyUI operator unit modules (`tests/comfy_core/test_*.py`).
+  - `tests/`: 10 standalone top-level test modules (`tests/test_*.py`), `tests/conftest.py`, and 5 ComfyUI operator unit modules (`tests/comfy_core/test_*.py`).
   - `scripts/`: 10-seed benchmark round runner (`benchmark_architecture_iterations.py`), evaluator (`evaluate_architecture_iteration.py`), and shared PowerShell Python resolver (`EmiliaPython.ps1`).
 - **Root Launchers & Config**:
   - `render-emilia-quality.ps1`: PowerShell shortcut for `emilia render` (`-Seed`, `-Profile`, `-Pag`, `-AutoGate`, `-Fast`, `-Preview`).
@@ -47,7 +47,7 @@ Target workstation baseline: **8 GiB NVIDIA CMP 40HX (Turing, compute capability
 2. **Two-Stage Process Isolation**:
    - **Stage 1 (`native`)** loads `Illustrious-XL` + Emilia LoRA + `CLIP-ViT-H` + `IPAdapter`:
      - `quality` profile: single-pass `1152×1728` (36 steps, `dpmpp_2m_sde` Karras, `emilia-re-zero-re` 0.80, Face IPA 0.40 `K+V`).
-     - `ultra` profile: Pass 1 `832×1216` (28 steps, `Emilia_Rezero_Q-000005` 0.25, Face IPA `V only` + feathered torso-masked Skirt IPA `V only` + `RescaleCFG`) $\rightarrow$ tiled VAE bridge $\rightarrow$ Pass 2 `1152×1728` (`dpmpp_2m` Karras Hires.fix, IPAdapter detached).
+     - `ultra` profile: Pass 1 `832×1216` (28 steps, `dpmpp_2m_sde` `beta`, `Emilia_Rezero_Q-000005` 0.25, top-cropped Face IPA `V only` + feathered torso-masked Skirt IPA `V only` + `RescaleCFG`) $\rightarrow$ tiled VAE bridge $\rightarrow$ Pass 2 `1152×1728` (`dpmpp_2m` `beta` Hires.fix, IPAdapter detached).
    - **Stage 2 (`finish`)** loads `Illustrious-XL` + Emilia LoRA + YOLOv8n (`face`/`hand`) + SAM (`sam_vit_b_01ec64.pth`) + optional pre-finish `eye_repair` (`upscale=False`) + `FaceDetailer` + `DetailerForEach` + `RealESRGAN_x4plus_anime_6B.pth` (4× upscale followed by 0.5× Lanczos downsample to `2304×3456`).
    - **Preview (`--preview`)** runs a single-stage text-only layout scout (`sdxl_lightning_8step_unet.safetensors`, `832×1216`, 8 steps, Euler/`sgm_uniform`, CFG 1.0) using `EmiliaCheckpointConditioning` (CLIP/VAE only, without instantiating the checkpoint UNet, LoRA, IPAdapter, or Stage 2).
    - Never keep Stage 1 and Stage 2 models co-resident in the same process under the 8 GiB VRAM / Windows commit budget. Stage 1 child process must exit cleanly before Stage 2 starts.

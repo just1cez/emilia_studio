@@ -335,6 +335,7 @@ def verify_patches() -> dict[str, bool]:
         ) is True,
         "ipadapter_attention_copy_removal": cap_mod is not None
         and _source_has(cap_mod.ipadapter_attention, "if batch_prompt != 1:") is True
+        and _source_has(cap_mod.ipadapter_attention, "precomputed_kv") is True
         and _source_has(cap_mod.Attn2Replace.__call__, "_emilia_sigma_val") is True,
     }
 

@@ -1,5 +1,5 @@
 diff --git a/CrossAttentionPatch.py b/CrossAttentionPatch.py
-index adb2079..b935557 100644
+index adb2079..ac827ab 100644
 --- a/CrossAttentionPatch.py
 +++ b/CrossAttentionPatch.py
 @@ -23,7 +23,17 @@ class Attn2Replace:
@@ -21,7 +21,17 @@ index adb2079..b935557 100644
  
          device_kwargs = self.get_multigpu_kwargs(q.device)
  
-@@ -171,18 +181,48 @@ def ipadapter_attention(out, q, k, v, extra_options, module_key='', ipadapter=No
+@@ -70,7 +80,8 @@ def ipadapter_attention(out, q, k, v, extra_options, module_key='', ipadapter=No
+     block_type = extra_options["block"][0]
+     #block_id = extra_options["block"][1]
+     t_idx = extra_options["transformer_index"]
+-    layers = 11 if '101_to_k_ip' in ipadapter.ip_layers.to_kvs else 16
++    precomputed = getattr(ipadapter, "precomputed_kv", None)
++    layers = ipadapter.layers if precomputed is not None else (11 if '101_to_k_ip' in ipadapter.ip_layers.to_kvs else 16)
+     k_key = module_key + "_to_k_ip"
+     v_key = module_key + "_to_v_ip"
+ 
+@@ -171,18 +182,56 @@ def ipadapter_attention(out, q, k, v, extra_options, module_key='', ipadapter=No
          elif weight == 0:
              return 0
          
@@ -49,14 +59,22 @@ index adb2079..b935557 100644
 +            if kv_cache is not None:
 +                kv_cache_key = (id(ipadapter), k_key, id(uncond), batch_prompt, tuple(cond_or_uncond), cond.device, cond.dtype)
 +                kv_cached = kv_cache.get(kv_cache_key)
-+
+ 
 +        if kv_cached is not None:
 +            ip_k, ip_v = kv_cached
 +        else:
-+            k_cond = ipadapter.ip_layers.to_kvs[k_key](cond)
-+            k_uncond = ipadapter.ip_layers.to_kvs[k_key](uncond)
-+            v_cond = ipadapter.ip_layers.to_kvs[v_key](cond)
-+            v_uncond = ipadapter.ip_layers.to_kvs[v_key](uncond)
++            if precomputed is not None:
++                k_cond, k_uncond, v_cond, v_uncond = precomputed[module_key]
++                if k_cond.device != q.device or k_cond.dtype != cond.dtype:
++                    k_cond = k_cond.to(device=q.device, dtype=cond.dtype)
++                    k_uncond = k_uncond.to(device=q.device, dtype=cond.dtype)
++                    v_cond = v_cond.to(device=q.device, dtype=cond.dtype)
++                    v_uncond = v_uncond.to(device=q.device, dtype=cond.dtype)
++            else:
++                k_cond = ipadapter.ip_layers.to_kvs[k_key](cond)
++                k_uncond = ipadapter.ip_layers.to_kvs[k_key](uncond)
++                v_cond = ipadapter.ip_layers.to_kvs[v_key](cond)
++                v_uncond = ipadapter.ip_layers.to_kvs[v_key](uncond)
 +            if batch_prompt != 1:
 +                k_cond = k_cond.repeat(batch_prompt, 1, 1)
 +                k_uncond = k_uncond.repeat(batch_prompt, 1, 1)
@@ -70,7 +88,7 @@ index adb2079..b935557 100644
 +                ip_v = torch.cat([(v_cond, v_uncond)[i] for i in cond_or_uncond], dim=0)
 +            if kv_cache_key is not None and kv_cache is not None:
 +                kv_cache[kv_cache_key] = (ip_k, ip_v)
- 
++
 +    if unfold_batch:
 +        if len(cond_or_uncond) == 3: # TODO: cosxl, I need to check this
 +            ip_k = torch.cat([(k_cond, k_uncond, k_cond)[i] for i in cond_or_uncond], dim=0)
@@ -81,7 +99,7 @@ index adb2079..b935557 100644
      if embeds_scaling == 'K+mean(V) w/ C penalty':
          scaling = float(ip_k.shape[2]) / 1280.0
          weight = weight * scaling
-@@ -221,23 +261,46 @@ def ipadapter_attention(out, q, k, v, extra_options, module_key='', ipadapter=No
+@@ -221,23 +270,46 @@ def ipadapter_attention(out, q, k, v, extra_options, module_key='', ipadapter=No
                  mask = F.interpolate(mask.unsqueeze(1), size=(mask_h, mask_w), mode="bilinear").squeeze(1)
                  mask = tensor_to_size(mask, ad_params["full_length"])
                  mask = mask[ad_params["sub_idxs"]]
@@ -145,10 +163,39 @@ index adb2079..b935557 100644
          out_ip = out_ip * mask
  
 diff --git a/IPAdapterPlus.py b/IPAdapterPlus.py
-index 905d187..a1074c1 100644
+index 905d187..58c91c3 100644
 --- a/IPAdapterPlus.py
 +++ b/IPAdapterPlus.py
-@@ -379,8 +379,18 @@ def ipadapter_execute(model,
+@@ -207,6 +207,28 @@ class To_KV(nn.Module):
+                 self.to_kvs[key.replace(".weight", "").replace(".", "_")] = nn.Linear(value.shape[1], value.shape[0], bias=False)
+                 self.to_kvs[key.replace(".weight", "").replace(".", "_")].weight.data = value
+ 
++
++class PrecomputedIPAdapter:
++    """Lightweight container holding pre-projected K/V tensors so the full IPAdapter module can be freed."""
++
++    def __init__(self, precomputed_kv, layers):
++        self.precomputed_kv = precomputed_kv
++        self.layers = layers
++        self.multigpu_clones = {}
++
++    def create_multigpu_clone(self, device):
++        if device not in self.multigpu_clones:
++            self.multigpu_clones[device] = PrecomputedIPAdapter(
++                {
++                    mk: tuple(t.to(device) for t in kv_tuple)
++                    for mk, kv_tuple in self.precomputed_kv.items()
++                },
++                self.layers,
++            )
++
++    def get_multigpu_clone(self, device):
++        return self.multigpu_clones.get(device, self)
++
+ def set_model_patch_replace(model, patch_kwargs, key):
+     to = model.model_options["transformer_options"].copy()
+     if "patches_replace" not in to:
+@@ -379,8 +401,18 @@ def ipadapter_execute(model,
  
          if is_plus:
              img_cond_embeds = img_cond_embeds.penultimate_hidden_states
@@ -169,3 +216,49 @@ index 905d187..a1074c1 100644
              if image_composition is not None:
                  img_comp_cond_embeds = img_comp_cond_embeds.penultimate_hidden_states
          else:
+@@ -488,12 +520,44 @@ def ipadapter_execute(model,
+         cond_alt = { 3: cond_comp.to(device, dtype=dtype) }
+ 
+     del img_cond_embeds, img_uncond_embeds, img_comp_cond_embeds, face_cond_embeds
++    ipa.image_proj_model = None
++
++    use_precomputed = (
++        not unfold_batch
++        and cond_alt is None
++        and weight_type not in ("style transfer precise", "composition precise")
++        and isinstance(cond, torch.Tensor)
++        and isinstance(uncond, torch.Tensor)
++    )
++    if use_precomputed:
++        num_modules = 70 if is_sdxl else 16
++        layers = 11 if '101_to_k_ip' in ipa.ip_layers.to_kvs else 16
++        precomputed_kv = {}
++        with torch.inference_mode():
++            to_kvs = ipa.ip_layers.to_kvs
++            for idx in range(num_modules):
++                mk = str(idx * 2 + 1)
++                k_key = mk + "_to_k_ip"
++                v_key = mk + "_to_v_ip"
++                if k_key in to_kvs and v_key in to_kvs:
++                    precomputed_kv[mk] = (
++                        to_kvs[k_key](cond),
++                        to_kvs[k_key](uncond),
++                        to_kvs[v_key](cond),
++                        to_kvs[v_key](uncond),
++                    )
++        ipa_handle = PrecomputedIPAdapter(precomputed_kv, layers)
++        del ipa
++        model_management.soft_empty_cache()
++    else:
++        ipa_handle = ipa
++        model_management.soft_empty_cache()
+ 
+     sigma_start = model.get_model_object("model_sampling").percent_to_sigma(start_at)
+     sigma_end = model.get_model_object("model_sampling").percent_to_sigma(end_at)
+ 
+     patch_kwargs = {
+-        "ipadapter": ipa,
++        "ipadapter": ipa_handle,
+         "weight": weight,
+         "cond": cond,
+         "cond_alt": cond_alt,

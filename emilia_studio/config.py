@@ -77,25 +77,24 @@ DEFAULT_HAND_DETAILER_NEGATIVE_PROMPT: str = (
 
 # Ultra Multi-Scale Hires.fix (832x1216 -> 1152x1728 -> 2304x3456) canonical identity, official skirt geometry & lighting lock
 ULTRA_EMILIA_OUTFIT_CANONICAL: str = (
-    r"emilia_rezero, rezero emilia, emilia \(re:zero\), re:zero kara hajimeru isekai seikatsu, "
-    "official character design, anime key visual, slender, slim figure, silver-white hair, very long hair, straight bangs, "
-    "crown braid, symmetrical violet eyes with cyan-blue inner pupil ring, clear round purple irises, natural eye highlights, pointed elf ears, "
+    r"emilia_rezero, rezero emilia, emilia \(re:zero\), "
+    "silver-white very long hair, straight bangs, crown braid, "
+    "symmetrical violet eyes with cyan-blue inner pupil ring, pointed elf ears, "
     "white rose hair ornament, x hair ornament, purple hair ribbon, "
-    "detached white high collar with scalloped purple trim, green diamond crystal pendant at throat, bare shoulders, "
+    "detached white high collar, green diamond crystal pendant at throat, bare shoulders, "
     "white sweetheart bustier cups with purple frilled trim, "
     "white corset waist panel with six vertical purple dash markings, "
-    "three-tiered white petal-scalloped peplum overskirt with lavender edges, "
-    "white box-pleated miniskirt with thin purple stripe near hem, "
-    "plain white split dress coattails with thin purple hem trim and pale lavender lining, "
-    "detached wide white juliet bell sleeves with purple frilled upper cuffs and pointed purple sleeve cuffs with yellow emblem, "
-    "zettai ryouiki, bare thighs, white thighhigh stockings with purple zig-zag V-shaped cuffs, "
+    "three-tiered white petal-scalloped peplum overskirt with lavender trim, "
+    "white box-pleated miniskirt with thin purple hem stripe, "
+    "plain white split dress coattails with thin purple hem trim, "
+    "detached wide white juliet bell sleeves with pointed purple cuffs and yellow emblem, "
+    "zettai ryouiki, white thighhigh stockings with purple V-cuffs, "
     "white high-heel ankle boots with purple V-cuffs"
 )
 
 ULTRA_FRAMING_LEADS: dict[str, str] = {
     "full_body": (
-        "full body, medium-long shot, entire body visible from head to toe, "
-        "generous headroom above head, both feet and white ankle boots completely visible on ground"
+        "full body, medium-long shot, standing, head to toe, boots visible"
     ),
     "upper_body": (
         "upper body, cowboy shot, generous headroom above head, entire head, waist, and pleated skirt visible in frame"
@@ -106,29 +105,27 @@ ULTRA_FRAMING_LEADS: dict[str, str] = {
 }
 
 DEFAULT_ULTRA_POSITIVE_PROMPT: str = (
-    "masterpiece, best quality, absurdres, polished anime key visual illustration, 1girl, solo, "
-    f"{ULTRA_FRAMING_LEADS['full_body']}, {ULTRA_EMILIA_OUTFIT_CANONICAL}, "
+    "masterpiece, best quality, absurdres, anime key visual, 1girl, solo, "
+    f"{ULTRA_FRAMING_LEADS['full_body']}, slender, slim figure, "
     "outdoors, standing on a sunlit stone garden path, blooming white roses, stone archway, blue sky, "
-    "intricate background foliage, soft golden hour volumetric light, warm key light and cool ambient shadows, "
-    "natural shadow gradients on face and dress pleats, balanced exposure, delicate clean lineart, luminous shading"
+    "soft golden hour lighting, "
+    f"{ULTRA_EMILIA_OUTFIT_CANONICAL}, "
+    "delicate clean lineart, layered anime cel shading, luminous natural lighting"
 )
 
 DEFAULT_ULTRA_NEGATIVE_PROMPT: str = (
     "worst quality, low quality, lowres, unfinished, sketch, blurry, overexposed, neon greens, oversaturated, "
-    "text, watermark, signature, copyright, copyright name, logo, artist name, english text, "
-    "flat lighting, harsh contrast, blown-out highlights, anime screencap, flat background, simple background, "
-    "white background, glowing outline, halo around body, "
-    "bad anatomy, bad proportions, short legs, thick thighs, stocky, chubby, warped legs, bowed legs, knock-kneed, "
-    "extra legs, third leg, extra limbs, fused legs, asymmetrical boots, mismatched footwear, "
-    "stocking feet, shoeless, barefoot, cropped feet, feet out of frame, "
+    "text, watermark, signature, copyright, logo, artist name, english text, "
+    "border, purple border, white border, framed, sitting, kneeling, lying, on back, "
+    "flat lighting, simple background, white background, glowing outline, "
+    "bad anatomy, bad proportions, short legs, thick thighs, stocky, chubby, warped legs, "
+    "extra legs, third leg, extra limbs, fused legs, barefoot, stocking feet, asymmetrical boots, "
+    "mismatched footwear, cropped feet, feet out of frame, cropped head, "
     "bad hands, malformed hands, fused fingers, extra fingers, missing fingers, "
-    "hood, hooded cloak, white cloak, fur hood, cape hood, purple bodysuit, bodysuit, "
-    "solid purple corset, dark purple apron, floor-length gown, wedding dress, "
-    "emblem on skirt, emblem on coattails, four purple tails, "
-    "round gold button, double brooch, background character, distant person, crowd, multiple girls, "
-    "asymmetrical eyes, crossed eyes, spiral eyes, target eyes, multiple pupils, "
-    "red eyes, solid blue eyes, pink eyes, heterochromia, cropped head, photo, realistic, 3d, nsfw, "
-    "border, purple border, white border, framed, sitting, kneeling, lying, on back"
+    "hood, hooded cloak, white cloak, bodysuit, solid purple corset, floor-length gown, wedding dress, "
+    "emblem on skirt, emblem on coattails, four purple tails, round gold button, double brooch, "
+    "multiple girls, background character, crowd, asymmetrical eyes, crossed eyes, "
+    "red eyes, solid blue eyes, pink eyes, heterochromia, photo, realistic, 3d, nsfw"
 )
 
 # Opposite-posture bans in DEFAULT_ULTRA_NEGATIVE_PROMPT. Kept only when the prompt asks for a

@@ -288,9 +288,9 @@ class EmiliaWorkflowBuilder:
         lora_strength_base: float = 0.25,
         lora_strength_hires: float = 0.0,
         ipadapter_weight: float = 0.18,
-        skirt_ipadapter_weight: float = 0.45,
+        skirt_ipadapter_weight: float = 0.35,
         ipadapter_start_at: float = 0.15,
-        ipadapter_end_at: float = 0.60,
+        ipadapter_end_at: float = 0.50,
         filename_prefix: str | None = None,
         framing: str = "full_body",
         camera_angle: str = "auto",
@@ -485,6 +485,15 @@ class EmiliaWorkflowBuilder:
             }
             graph["42"]["inputs"]["image"] = ["104", 0]
             graph["42"]["_meta"]["title"] = "Average verified face embeddings (one output image)"
+        elif ipadapter_weight > 0:
+            # Top-anchored 1:1 crop preserves Emilia's crown braid and white hair rose
+            # from the 277x416 official clean reference (center crop clips y < 69).
+            graph["101"] = {
+                "class_type": "PrepImageForClipVision",
+                "inputs": {"image": ["1", 0], "interpolation": "LANCZOS", "crop_position": "top", "sharpening": 0.0},
+                "_meta": {"title": "Top-crop face reference to preserve crown braid and rose"},
+            }
+            graph["42"]["inputs"]["image"] = ["101", 0]
         base_model_ref: list[Any] = ["42", 0] if ipadapter_weight > 0 else ["10", 0]
 
         if use_skirt_ipa:
@@ -599,7 +608,7 @@ class EmiliaWorkflowBuilder:
                 "steps": base_steps,
                 "cfg": cfg_base,
                 "sampler_name": "dpmpp_2m_sde",
-                "scheduler": "karras",
+                "scheduler": "beta",
                 "denoise": 1.0,
             },
             "_meta": {"title": "Pass 1: 832x1216 Global Anatomy & Official Skirt Render"},
@@ -676,7 +685,7 @@ class EmiliaWorkflowBuilder:
                 "steps": hires_steps,
                 "cfg": cfg_hires,
                 "sampler_name": "dpmpp_2m",
-                "scheduler": "karras",
+                "scheduler": "beta",
                 "denoise": hires_denoise,
             },
             "_meta": {"title": "Pass 2: Full-Canvas 1152x1728 Painterly Lighting & Skirt Hires.fix"},

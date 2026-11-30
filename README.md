@@ -25,9 +25,9 @@ Emilia Studio 在 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 之上编排�
 | | `quality`（基准档） | `ultra`（创作档） |
 | :--- | :--- | :--- |
 | 默认用于 | `render`、`benchmark`、`render-emilia-quality.ps1` | `batch`、`idea`、`ollama_comfyui_bridge.py` |
-| Stage 1 | 单遍 `1152×1728`，36 步 `dpmpp_2m_sde`/`karras`，CFG 5.5 | Pass 1 `832×1216`，28 步 `dpmpp_2m_sde`/`karras`，CFG 4.5，`RescaleCFG 0.75` → 分块 VAE + Lanczos → Pass 2 `1152×1728`，18 步 `dpmpp_2m`/`karras`，denoise 0.40 |
+| Stage 1 | 单遍 `1152×1728`，36 步 `dpmpp_2m_sde`/`karras`，CFG 5.5 | Pass 1 `832×1216`，28 步 `dpmpp_2m_sde`/`beta`，CFG 4.5，`RescaleCFG 0.75` → 分块 VAE + Lanczos → Pass 2 `1152×1728`，18 步 `dpmpp_2m`/`beta`，denoise 0.40 |
 | LoRA | `emilia-re-zero-re` 0.80 | `Emilia_Rezero_Q-000005` Pass 1 0.25 / Pass 2 0（纯底模） / Stage 2 0.25 |
-| IPAdapter | Plus Face 0.40，`linear`，`K+V`，0–0.75 | Plus Face 0.18，`ease in-out`，`V only`，0.15–0.60；全身/半身另加躯干软掩码 Plus 服装参考 0.45 |
+| IPAdapter | Plus Face 0.40，`linear`，`K+V`，0–0.75 | Plus Face 0.18（单图顶部裁剪），`ease in-out`，`V only`，0.15–0.50；全身/半身另加躯干软掩码 Plus 服装参考 0.35 |
 | Stage 2 | FaceDetailer 640/896，denoise 0.22；手部 SAM 512/768，0.24 | FaceDetailer 768/1024、裁剪 1.6×，0.28；手部 SAM 裁剪 2.0×、512/1024，0.40，软掩码（`noise_mask_feather 8` 启用 DifferentialDiffusion，掩码外扩 12 px） |
 | 输出 | RealESRGAN anime 6B 4× → Lanczos 0.5× = `2304×3456` | 同左 |
 | 用途 | 固定种子逐像素复现基线（哈希见下） | 场景预设、5 套服装、视角、帕克、冰魔法 |
@@ -221,9 +221,9 @@ emilia clean --older-than-hours 1 [--dry-run]     # 正在运行的渲染目录�
 
 全部经固定种子与历史 50 图基准验证解码像素不变。
 
-- **IPAdapter**（`ipadapter_plus.patch`）：跨步缓存 `(ip_k, ip_v)` 投影、`[B,S,1]` 广播空间掩码、零图像负向 CLIP Vision 特征、每步 `sigma` 标量。
+- **IPAdapter**（`ipadapter_plus.patch`）：预计算各层 `(k, v)` 投影后立即释放 `image_proj_model` 与 `to_kvs` 权重（`quality` 省约 `808 MiB`、`ultra` 省约 `1,616 MiB` 显存）、回退路径跨步缓存 `(ip_k, ip_v)`、`[B,S,1]` 广播空间掩码、零图像负向 CLIP Vision 特征、每步 `sigma` 标量。
 - **VAE / 量化 / 超分**（`comfyui_core.patch`，7 个文件）：VAE 目标缓冲直写与分块累加、`tiled_scale_multidim` 掩码复用、256 行分块 `float32↔uint8`、`ImageUpscaleWithModel` 按块上 GPU、静态 PNG 免 PyAV 读取、`RAMPressureCache` 按存储去重计量、Windows `PrefetchVirtualMemory` 顺序预取。
-- **SAM / 检测**（`impact_pack.patch`、`impact_subpack.patch`）：`meta + mmap + assign` 加载、特征缓存、零检测时不把 SAM 搬上 GPU、免冗余灰度拷贝。
+- **SAM / 检测**（`impact_pack.patch`、`impact_subpack.patch`）：`meta + mmap + assign` 加载、特征缓存、`SAMWrapper.release_device()` 及时清理显存缓存、零检测时不把 SAM 搬上 GPU、免冗余灰度拷贝。
 - **启动与编排**（`engine.py`、`inspector.py`、`app/main.py`、`app/nodes.py`）：分阶段自定义节点白名单、只加载 13 个必需 `comfy_extras`、`<1 ms` 独占端口检测与日志就绪握手、Stage 1 采样期间预热 CPU YOLO 并把 Stage 2 权重读进系统缓存、质检与进程退出并行。
 
 ---
@@ -238,7 +238,7 @@ workflows/reports/   消融、画质与硬件实验报告；WORKFLOW_DECISIONS.t
 patches/             4 个 git 补丁 + emilia_runtime_patches（EmiliaRelativeGarmentSEGS、EmiliaCheckpointConditioning、源码签名自检）
 assets/              official_face_center_clean.png + official_references/ 10 张设定裁图
 scripts/             10 种子基准轮次运行/评估脚本、PowerShell 共用解释器解析
-tests/               10 个顶层模块 + comfy_core/ 4 个算子模块
+tests/               10 个顶层模块 + comfy_core/ 5 个算子模块
 packaging/           PyInstaller 规范与 Windows 构建脚本
 render-emilia-quality.ps1 · start-comfyui.ps1 · ollama_comfyui_bridge.py · gpu_profile.py · install-gpu-profile-task.ps1
 config.example.toml · models_manifest.json（11 必需 + 4 实验模型、参考图、固定 commit 与补丁、推理环境 torch 版本）· requirements-inference.txt（推理环境精确版本）

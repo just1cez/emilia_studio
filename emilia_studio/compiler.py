@@ -151,7 +151,7 @@ def outfit_stage_options(outfit: str, framing: str, angle: str) -> tuple[float, 
         "camera_angle": angle,
         "reference_mode": spec.get("reference_mode", "single"),
         "lora_strength_base": spec.get("lora_strength_base", spec["lora_strength"]),
-        "skirt_ipadapter_weight": 0.45 if spec["use_skirt_ipa"] else 0.0,
+        "skirt_ipadapter_weight": 0.35 if spec["use_skirt_ipa"] else 0.0,
     }
     finish_options = {"lora_strength": spec.get("lora_strength_finish", spec["lora_strength"])}
     return float(spec.get("ipadapter_weight", 0.18)), native_options, finish_options
@@ -256,12 +256,11 @@ class OllamaPromptCompiler:
             framing_lead = "upper body, cowboy shot, generous headroom above head, entire head, waist, and upper dress visible in frame"
         subject = '1girl, solo' if companion == 'none' else '1girl, one human girl with one small cat spirit companion'
         return deduplicate_tags(
-            f"masterpiece, best quality, absurdres, {subject}, {framing_lead}, "
+            f"masterpiece, best quality, absurdres, anime key visual, {subject}, {framing_lead}, "
             f"{EMILIA_ANGLE_SPECS[angle]['tags']}, slender, slim figure, "
-            f"{identity}, {scene_and_pose_tags}, "
-            f"{EMILIA_COMPANION_TAGS[companion]}, {EMILIA_MAGIC_TAGS[magic]}, "
-            "balanced body proportions, coherent anatomy, delicate clean lineart, layered anime cel shading, "
-            "balanced exposure, coherent light direction, natural shadow gradients"
+            f"{scene_and_pose_tags}, {EMILIA_COMPANION_TAGS[companion]}, {EMILIA_MAGIC_TAGS[magic]}, "
+            f"{identity}, "
+            "delicate clean lineart, layered anime cel shading, luminous natural lighting"
         )
 
     def build_emilia_ultra_negative(

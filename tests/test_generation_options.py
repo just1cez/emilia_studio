@@ -210,3 +210,31 @@ def test_guidance_interval_wraps_every_sampler_model_without_touching_defaults()
     quality = builder.inject_guidance_interval(builder.build_highres_native(seed=20261027), 0.6)
     assert sum(node['class_type'] == 'EmiliaGuidanceInterval' for node in quality.values()) == 1
     assert builder.build_ultra_native(seed=20261027) == baseline
+
+
+def test_phase26_ultra_chunk_priority_and_top_face_crop_defaults():
+    from emilia_studio.compiler import outfit_stage_options
+    from emilia_studio.config import DEFAULT_ULTRA_NEGATIVE_PROMPT, DEFAULT_ULTRA_POSITIVE_PROMPT
+
+    builder = EmiliaWorkflowBuilder(load_config())
+    graph = builder.build_ultra_native(seed=20261027)
+    # Top-anchored face reference crop preserves crown braid and white rose ornament.
+    assert graph['101']['class_type'] == 'PrepImageForClipVision'
+    assert graph['101']['inputs']['crop_position'] == 'top'
+    assert graph['101']['inputs']['image'] == ['1', 0]
+    assert graph['42']['inputs']['image'] == ['101', 0]
+    assert graph['42']['inputs']['end_at'] == pytest.approx(0.50)
+    assert graph['44']['inputs']['weight'] == pytest.approx(0.35)
+    assert graph['44']['inputs']['end_at'] == pytest.approx(0.50)
+    assert graph['3']['inputs']['scheduler'] == 'beta'
+    assert graph['53']['inputs']['scheduler'] == 'beta'
+    _, royal_native_opts, _ = outfit_stage_options('royal', 'full_body', 'auto')
+    assert royal_native_opts['skirt_ipadapter_weight'] == pytest.approx(0.35)
+
+    # Scene & posture controls sit ahead of long outfit details (Chunk-1 CLIP priority).
+    compiler = OllamaPromptCompiler(load_config())
+    balcony = compiler.build_emilia_ultra_prompt('standing on a moonlit balcony, holding a glowing lantern', 'full_body')
+    assert balcony.index('moonlit balcony') < balcony.index('white sweetheart bustier cups')
+    assert DEFAULT_ULTRA_POSITIVE_PROMPT.index('stone garden path') < DEFAULT_ULTRA_POSITIVE_PROMPT.index('white sweetheart bustier cups')
+    assert DEFAULT_ULTRA_NEGATIVE_PROMPT.index('purple border') < DEFAULT_ULTRA_NEGATIVE_PROMPT.index('bad anatomy')
+    assert DEFAULT_ULTRA_NEGATIVE_PROMPT.index('sitting') < DEFAULT_ULTRA_NEGATIVE_PROMPT.index('bad anatomy')

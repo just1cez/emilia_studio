@@ -25,9 +25,9 @@ Emilia Studio orchestrates `2304×3456` illustrations of Emilia (Re:Zero) on top
 | | `quality` (baseline) | `ultra` (creative) |
 | :--- | :--- | :--- |
 | Default for | `render`, `benchmark`, `render-emilia-quality.ps1` | `batch`, `idea`, `ollama_comfyui_bridge.py` |
-| Stage 1 | Single pass `1152×1728`, 36 steps `dpmpp_2m_sde`/`karras`, CFG 5.5 | Pass 1 `832×1216`, 28 steps `dpmpp_2m_sde`/`karras`, CFG 4.5, `RescaleCFG 0.75` → tiled VAE + Lanczos → Pass 2 `1152×1728`, 18 steps `dpmpp_2m`/`karras`, denoise 0.40 |
+| Stage 1 | Single pass `1152×1728`, 36 steps `dpmpp_2m_sde`/`karras`, CFG 5.5 | Pass 1 `832×1216`, 28 steps `dpmpp_2m_sde`/`beta`, CFG 4.5, `RescaleCFG 0.75` → tiled VAE + Lanczos → Pass 2 `1152×1728`, 18 steps `dpmpp_2m`/`beta`, denoise 0.40 |
 | LoRA | `emilia-re-zero-re` 0.80 | `Emilia_Rezero_Q-000005` Pass 1 0.25 / Pass 2 0 (base only) / Stage 2 0.25 |
-| IPAdapter | Plus Face 0.40, `linear`, `K+V`, 0–0.75 | Plus Face 0.18, `ease in-out`, `V only`, 0.15–0.60; full/upper body add a torso soft-masked Plus outfit reference at 0.45 |
+| IPAdapter | Plus Face 0.40, `linear`, `K+V`, 0–0.75 | Plus Face 0.18 (top-cropped single reference), `ease in-out`, `V only`, 0.15–0.50; full/upper body add a torso soft-masked Plus outfit reference at 0.35 |
 | Stage 2 | FaceDetailer 640/896, denoise 0.22; SAM hands 512/768, 0.24 | FaceDetailer 768/1024, crop 1.6×, 0.28; SAM hands crop 2.0×, 512/1024, 0.40, soft mask (`noise_mask_feather 8` enables DifferentialDiffusion, mask dilated 12 px) |
 | Output | RealESRGAN anime 6B 4× → Lanczos 0.5× = `2304×3456` | same |
 | Purpose | Fixed-seed bit-exact baseline (hashes below) | Scene presets, 5 outfits, angles, Puck, ice magic |
@@ -222,9 +222,9 @@ These hashes hold only on the reference workstation (CMP 40HX, PyTorch 2.13.0+cu
 
 All verified to keep decoded pixels unchanged on the fixed seed and the historical 50-image benchmark.
 
-- **IPAdapter** (`ipadapter_plus.patch`): cross-step `(ip_k, ip_v)` projection cache, `[B,S,1]` broadcast spatial mask, zero-image negative CLIP Vision embedding, per-step `sigma` scalar.
+- **IPAdapter** (`ipadapter_plus.patch`): precomputed per-layer `(k, v)` projections with immediate release of `image_proj_model` and `to_kvs` weights (~`808 MiB` saved in `quality`, ~`1,616 MiB` in `ultra`), cross-step `(ip_k, ip_v)` fallback cache, `[B,S,1]` broadcast spatial mask, zero-image negative CLIP Vision embedding, per-step `sigma` scalar.
 - **VAE / quantization / upscaler** (`comfyui_core.patch`, 7 files): VAE destination writes and tiled accumulation, `tiled_scale_multidim` mask reuse, 256-row blocked `float32↔uint8`, per-tile GPU transfer in `ImageUpscaleWithModel`, PyAV-free static PNG load, storage-deduplicated `RAMPressureCache` accounting, Windows `PrefetchVirtualMemory` sequential prefetch.
-- **SAM / detection** (`impact_pack.patch`, `impact_subpack.patch`): `meta + mmap + assign` loading, feature cache, no GPU transfer for zero detections, no redundant grayscale copies.
+- **SAM / detection** (`impact_pack.patch`, `impact_subpack.patch`): `meta + mmap + assign` loading, feature cache, `soft_empty_cache()` in `SAMWrapper.release_device()`, no GPU transfer for zero detections, no redundant grayscale copies.
 - **Boot & orchestration** (`engine.py`, `inspector.py`, `app/main.py`, `app/nodes.py`): per-stage custom-node whitelists, only 13 essential `comfy_extras`, `<1 ms` exclusive port check and log-driven readiness, CPU YOLO warm-up and Stage 2 weight read-ahead during Stage 1 sampling, inspection overlapped with process teardown.
 
 ---
@@ -239,7 +239,7 @@ workflows/reports/   ablation, image-quality and hardware reports; WORKFLOW_DECI
 patches/             4 git patches + emilia_runtime_patches (EmiliaRelativeGarmentSEGS, EmiliaCheckpointConditioning, source-signature checks)
 assets/              official_face_center_clean.png + 10 design crops in official_references/
 scripts/             10-seed benchmark runner/evaluator, shared PowerShell interpreter resolver
-tests/               10 top-level modules + 4 operator modules in comfy_core/
+tests/               10 top-level modules + 5 operator modules in comfy_core/
 packaging/           PyInstaller spec and Windows build script
 render-emilia-quality.ps1 · start-comfyui.ps1 · ollama_comfyui_bridge.py · gpu_profile.py · install-gpu-profile-task.ps1
 config.example.toml · models_manifest.json (11 required + 4 experimental models, references, pinned commits and patches, inference torch build) · requirements-inference.txt (exact inference-environment pins)
