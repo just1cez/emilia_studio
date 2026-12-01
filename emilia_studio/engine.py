@@ -25,15 +25,12 @@ from .config import StudioConfig, load_config, requests_upright_pose
 from .inspector import InspectionReport, QualityInspector
 from .ledger import ExperimentLedger
 from .workflows import (
+    DEFAULT_VAE,
     EYE_REPAIR_OUTPUT_NODE,
     FINAL_OUTPUT_NODE,
     NATIVE_OUTPUT_NODE,
-    LIGHTNING_PREVIEW_UNET,
-    LIGHTNING_PREVIEW_STEPS,
     EmiliaWorkflowBuilder,
 )
-
-FP16_VAE_NAME = "sdxl-vae-fp16-fix.safetensors"
 
 # Custom nodes each stage may load. Stage 1 and Stage 2 models never share a process.
 _STAGE_CUSTOM_NODES: dict[str, tuple[str, ...]] = {
@@ -48,14 +45,14 @@ _NATIVE_OPTION_KEYS = frozenset({
     "lora_name", "lora_strength_base", "lora_strength_hires",
     "skirt_ipadapter_weight", "ipadapter_start_at", "ipadapter_end_at",
     "framing", "camera_angle", "reference_mode", "hires_bridge",
-    "checkpoint_name", "downscale_factor",
+    "checkpoint_name", "vae_name", "downscale_factor",
 })
 _FINISH_OPTION_KEYS = frozenset({
     "lora_name", "lora_strength", "face_denoise", "hand_denoise",
     "face_steps", "hand_steps", "face_guide_size", "face_max_size",
-    "hand_guide_size", "hand_max_size", "checkpoint_name", "garment_region",
-    "garment_denoise", "garment_steps", "upscale_blend_strength",
-    "upscaler_name", "secondary_upscaler_name",
+    "hand_guide_size", "hand_max_size", "checkpoint_name", "vae_name",
+    "garment_region", "garment_denoise", "garment_steps",
+    "upscale_blend_strength", "upscaler_name", "secondary_upscaler_name",
 })
 
 
@@ -148,13 +145,11 @@ class StageResult:
 
 @dataclass(frozen=True)
 class RuntimeFlags:
-    """Opt-in, non-bit-exact accelerations applied to every stage server of one run."""
+    """Runtime execution flags applied to every stage server of one run."""
 
-    fp16_upscaler: bool = False
-    fp16_vae: bool = False
-    fast_tiled_vae: bool = False
-    # Whole UNet resident in VRAM: --disable-dynamic-vram --reserve-vram 0.1 instead of --reserve-vram 0.8.
-    resident_vram: bool = False
+    fp16_upscaler: bool = True
+    fp16_vae: bool = True
+    fast_tiled_vae: bool = True
 
 
 @dataclass
@@ -172,7 +167,6 @@ class StageServer:
 class _RenderPlan:
     """Validated settings shared by every seed of one pipeline run."""
 
-    profile: str
     port: int
     pag: bool
     positive_prompt: str | None
@@ -190,12 +184,7 @@ class _RenderPlan:
     flags: RuntimeFlags
     framing: str
     require_pose: bool
-    preview: bool = False
     guidance_interval: float | None = None
-
-    @property
-    def is_ultra(self) -> bool:
-        return self.profile == "ultra"
 
     @property
     def gated(self) -> bool:
@@ -239,7 +228,7 @@ class _RenderItem:
 
 def _native_rejection(plan: _RenderPlan, report: InspectionReport) -> str | None:
     if not report.dimensions_match:
-        return "Native output dimensions differ from the quality workflow contract."
+        return "Native output dimensions differ from the workflow contract."
     if not plan.gated:
         return None
     if report.recommended_action == "reject_seed":
@@ -250,7 +239,7 @@ def _native_rejection(plan: _RenderPlan, report: InspectionReport) -> str | None
 
 
 class EmiliaRenderEngine:
-    """Orchestrates two-stage high-res generation, quality inspection, and finishing."""
+    """Orchestrates two-stage multi-scale generation, quality inspection, and finishing."""
 
     def __init__(
         self,
@@ -291,7 +280,6 @@ class EmiliaRenderEngine:
         desired = _STAGE_CUSTOM_NODES[stage]
         missing = [name for name in desired if not (cn_root / name).exists()]
         if missing:
-            # ComfyUI then reports the missing node class itself; say why the boot is slower.
             print(
                 f"{stage}: {', '.join(missing)} not found in {cn_root}; loading every custom node instead of the stage whitelist.",
                 file=sys.stderr, flush=True,
@@ -311,7 +299,7 @@ class EmiliaRenderEngine:
             models / "ultralytics" / "bbox" / "hand_yolov8n.pt",
         ]
         if flags.fp16_vae:
-            candidates.append(models / "vae" / FP16_VAE_NAME)
+            candidates.append(models / "vae" / DEFAULT_VAE)
         view = memoryview(bytearray(4 * 1024 * 1024))
         for path in candidates:
             if not path.is_file():
@@ -404,7 +392,6 @@ class EmiliaRenderEngine:
                         f"{stage}: ComfyUI returned HTTP {response.status} with non-JSON body: {body}"
                     ) from None
                 if response.status != 200:
-                    # Missing models and invalid inputs surface here, named per node.
                     raise RuntimeError(
                         f"{stage}: ComfyUI rejected the workflow: {json.dumps(submitted, ensure_ascii=False)}"
                     )
@@ -537,7 +524,7 @@ class EmiliaRenderEngine:
             "--port",
             str(port),
             "--reserve-vram",
-            "0.1" if flags.resident_vram else "0.8",
+            "0.8",
             "--fp16-vae" if flags.fp16_vae else "--fp32-vae",
             "--disable-pinned-memory",
             "--mmap-torch-files",
@@ -555,8 +542,6 @@ class EmiliaRenderEngine:
             "sqlite:///:memory:",
             "--log-stdout",
         ]
-        if flags.resident_vram:
-            command.append("--disable-dynamic-vram")
         whitelist = self._stage_custom_node_whitelist(stage)
         if whitelist:
             command.extend(["--disable-all-custom-nodes", "--whitelist-custom-nodes", *whitelist])
@@ -633,14 +618,14 @@ class EmiliaRenderEngine:
 
     # ------------------------------------------------------------------ pipeline
 
-    async def render_quality_pipeline(
-        self, *, seed: int = 20261027, profile: str = "quality", **options: Any
+    async def render_pipeline(
+        self, *, seed: int = 20261027, **options: Any
     ) -> dict[str, Any]:
         """Render one seed; single-seed form of :meth:`render_batch_pipeline` with the same options.
 
         Raises :class:`QualityGateRejected`, carrying the saved receipt, when the gate stops the seed.
         """
-        receipt = (await self.render_batch_pipeline(seeds=[seed], profile=profile, **options))[0]
+        receipt = (await self.render_batch_pipeline(seeds=[seed], **options))[0]
         if receipt["status"] == "quality_rejected":
             raise QualityGateRejected(receipt["rejection_reason"], Path(receipt["receipt_path"]), receipt)
         return receipt
@@ -651,7 +636,6 @@ class EmiliaRenderEngine:
         seeds: list[int],
         port: int = 8199,
         pag: bool = False,
-        profile: str = "ultra",
         positive_prompt: str | None = None,
         negative_prompt: str | None = None,
         ipadapter_weight: float | None = None,
@@ -664,60 +648,44 @@ class EmiliaRenderEngine:
         native_steps: int | None = None,
         face_steps: int | None = None,
         hand_steps: int | None = None,
-        fp16_upscaler: bool = False,
-        fp16_vae: bool = False,
-        fast_tiled_vae: bool = False,
-        preview: bool = False,
+        fp16_upscaler: bool = True,
+        fp16_vae: bool = True,
+        fast_tiled_vae: bool = True,
         guidance_interval: float | None = None,
-        resident_vram: bool = False,
     ) -> list[dict[str, Any]]:
         """Render seeds as one Stage 1 process, a CPU gate, then one Stage 2 process.
 
         Every native runs in the Stage 1 process, which exits before the Stage 2
         process (eye repairs, then finishing) starts, so the two model sets never
-        overlap. Nonempty, explicitly whitelisted tuning dictionaries are ultra-only.
-        Strict seed lock keeps the baseline stage sequence and only records
+        overlap. Strict seed lock keeps the baseline stage sequence and only records
         advisory findings. Auto-gating never finishes a rejected native or an
         unaccepted eye repair.
-
-        Returns one receipt per seed, in order; rejected seeds have
-        ``status == "quality_rejected"``. A seed gets its receipt and ledger row as
-        soon as it is finished or rejected, including when a later seed fails;
-        ledger failures propagate after the receipt is saved.
         """
         assert self.config.app_dir is not None
         if not seeds:
             raise ValueError("seeds must not be empty")
         plan = self._plan(
-            port=port, pag=pag, profile=profile, positive_prompt=positive_prompt,
+            port=port, pag=pag, positive_prompt=positive_prompt,
             negative_prompt=negative_prompt, ipadapter_weight=ipadapter_weight, user_idea=user_idea,
             strict_seed_lock=strict_seed_lock, auto_eye_repair=auto_eye_repair,
             max_seed_retries=max_seed_retries, native_options=native_options,
             finish_options=finish_options, native_steps=native_steps, face_steps=face_steps,
-            hand_steps=hand_steps, preview=bool(preview), guidance_interval=guidance_interval,
-            flags=RuntimeFlags(bool(fp16_upscaler), bool(fp16_vae), bool(fast_tiled_vae), bool(resident_vram)),
+            hand_steps=hand_steps, guidance_interval=guidance_interval,
+            flags=RuntimeFlags(bool(fp16_upscaler), bool(fp16_vae), bool(fast_tiled_vae)),
         )
         temp_dir = self.config.temp_dir or self.config.app_dir / "temp"
-        run_dir = temp_dir.resolve() / f"{profile}_{uuid.uuid4().hex[:12]}"
+        run_dir = temp_dir.resolve() / f"default_{uuid.uuid4().hex[:12]}"
         run_dir.mkdir(parents=True, exist_ok=True)
         items = [_RenderItem(requested_seed=int(seed), seed=int(seed)) for seed in seeds]
         with run_lock(run_dir):
             try:
                 await self._native_wave(plan, items, run_dir)
-                if plan.preview:
+                if not plan.auto_eye_repair:
                     for item in items:
                         if plan.gated and item.needs_eye_repair:
-                            item.rejection = "Preview requires eye repair; run the full pipeline to repair and reinspect it."
-                        if item.rejection is None:
-                            item.final = item.selected
-                            item.final_report = item.native_report
-                else:
-                    if not plan.auto_eye_repair:
-                        for item in items:
-                            if plan.gated and item.needs_eye_repair:
-                                item.rejection = "Eye repair is required but automatic eye repair is disabled."
-                    if any(item.rejection is None for item in items):
-                        await self._finish_wave(plan, items, run_dir)
+                            item.rejection = "Eye repair is required but automatic eye repair is disabled."
+                if any(item.rejection is None for item in items):
+                    await self._finish_wave(plan, items, run_dir)
             finally:
                 persist_error: Exception | None = None
                 for item in items:
@@ -736,7 +704,6 @@ class EmiliaRenderEngine:
         *,
         port: int,
         pag: bool,
-        profile: str,
         positive_prompt: str | None,
         negative_prompt: str | None,
         ipadapter_weight: float | None,
@@ -749,15 +716,11 @@ class EmiliaRenderEngine:
         native_steps: int | None,
         face_steps: int | None,
         hand_steps: int | None,
-        preview: bool = False,
         guidance_interval: float | None = None,
-        flags: RuntimeFlags,
+        flags: RuntimeFlags = RuntimeFlags(),
     ) -> _RenderPlan:
         """Validate a request before any process is launched."""
         assert self.config.app_dir is not None
-        if profile not in {"quality", "ultra"}:
-            raise ValueError("profile must be quality or ultra")
-        is_ultra = profile == "ultra"
         if not isinstance(max_seed_retries, int) or max_seed_retries < 0:
             raise ValueError("max_seed_retries must be a nonnegative integer")
         for name, options, allowed in (
@@ -766,8 +729,6 @@ class EmiliaRenderEngine:
         ):
             if options is not None and not isinstance(options, dict):
                 raise TypeError(f"{name} must be a dictionary")
-            if options and not is_ultra:
-                raise ValueError(f"{name} is only supported by the ultra profile")
             unknown = set(options or {}) - allowed
             if unknown:
                 raise ValueError(f"Unsupported {name}: {', '.join(sorted(map(str, unknown)))}")
@@ -777,126 +738,65 @@ class EmiliaRenderEngine:
         if guidance_interval is not None:
             if isinstance(guidance_interval, bool) or not isinstance(guidance_interval, (int, float)) or not math.isfinite(guidance_interval) or guidance_interval <= 0:
                 raise ValueError("guidance_interval must be a positive sigma")
-            if preview:
-                raise ValueError("Lightning preview samples at CFG 1.0; guidance_interval has nothing to skip")
-        if preview:
-            if pag or (native_steps is not None and native_steps != LIGHTNING_PREVIEW_STEPS):
-                raise ValueError("Lightning preview requires exactly 8 steps and does not support PAG")
-            if finish_options or face_steps is not None or hand_steps is not None or flags.fp16_upscaler:
-                raise ValueError("Preview omits Stage 2; refinement and upscaler options are not supported")
-            preview_keys = {"base_width", "base_height", "framing", "camera_angle", "checkpoint_name"}
-            if ipadapter_weight is not None or set(native_options or {}) - preview_keys:
-                raise ValueError("Lightning preview is text-only; identity LoRA/IPAdapter and hires tuning are not supported")
-            lightning_path = self.config.app_dir / "models" / "diffusion_models" / LIGHTNING_PREVIEW_UNET
-            if not lightning_path.is_file():
-                raise FileNotFoundError(
-                    f"Preview requires {lightning_path}; run `emilia pull sdxl-lightning-8step-unet`."
-                )
-        if flags.fp16_vae:
-            vae_path = self.config.app_dir / "models" / "vae" / FP16_VAE_NAME
-            if not vae_path.is_file():
-                raise FileNotFoundError(
-                    f"fp16_vae requires {vae_path}; run `emilia pull sdxl-vae-fp16-fix` or disable --fp16-vae."
-                )
         native_options = dict(native_options or {})
         finish_options = dict(finish_options or {})
-        if is_ultra and not preview:
-            if native_steps is not None:
-                native_options.setdefault("base_steps", native_steps)
-            if face_steps is not None:
-                finish_options.setdefault("face_steps", face_steps)
-            if hand_steps is not None:
-                finish_options.setdefault("hand_steps", hand_steps)
-        framing = str(native_options.get("framing", "full_body")) if is_ultra else "full_body"
+        if native_steps is not None:
+            native_options.setdefault("base_steps", native_steps)
+        if face_steps is not None:
+            finish_options.setdefault("face_steps", face_steps)
+        if hand_steps is not None:
+            finish_options.setdefault("hand_steps", hand_steps)
+        framing = str(native_options.get("framing", "full_body"))
         return _RenderPlan(
-            profile=profile, port=port, pag=pag,
+            port=port, pag=pag,
             positive_prompt=positive_prompt, negative_prompt=negative_prompt,
-            ipadapter_weight=0.0 if preview else ((0.18 if is_ultra else 0.40) if ipadapter_weight is None else ipadapter_weight),
+            ipadapter_weight=0.18 if ipadapter_weight is None else ipadapter_weight,
             user_idea=user_idea, strict_seed_lock=strict_seed_lock, auto_eye_repair=auto_eye_repair,
             max_seed_retries=max_seed_retries, native_options=native_options, finish_options=finish_options,
             native_steps=native_steps, face_steps=face_steps, hand_steps=hand_steps, flags=flags,
             framing=framing,
             require_pose=bool(
-                is_ultra and not strict_seed_lock and framing == "full_body" and requests_upright_pose(positive_prompt)
+                not strict_seed_lock and framing == "full_body" and requests_upright_pose(positive_prompt)
             ),
-            preview=bool(preview),
             guidance_interval=None if guidance_interval is None else float(guidance_interval),
         )
 
-    def _with_runtime_vae(self, plan: _RenderPlan, graph: dict[str, Any]) -> dict[str, Any]:
-        return self.builder.inject_external_vae(graph, FP16_VAE_NAME) if plan.flags.fp16_vae else graph
-
-    def _native_expected_size(self, plan: _RenderPlan) -> tuple[int, int]:
-        if plan.preview:
-            if plan.is_ultra:
-                return (
-                    int(plan.native_options.get("base_width", 832)),
-                    int(plan.native_options.get("base_height", 1216)),
-                )
-            return QualityInspector.SAFE_NATIVE_SIZE
-        return QualityInspector.NATIVE_SIZE
+    def _vae_kwargs(self, plan: _RenderPlan, options: dict[str, Any]) -> dict[str, Any]:
+        if "vae_name" in options:
+            return {}
+        return {} if plan.flags.fp16_vae else {"vae_name": None}
 
     def _native_graph(self, plan: _RenderPlan, seed: int) -> dict[str, Any]:
-        if plan.preview:
-            if plan.is_ultra:
-                preview_opts = dict(plan.native_options)
-                steps = int(plan.native_steps or LIGHTNING_PREVIEW_STEPS)
-                graph = self.builder.build_ultra_preview(
-                    seed=seed, pag=plan.pag, steps=steps,
-                    positive_prompt=plan.positive_prompt, negative_prompt=plan.negative_prompt,
-                    **preview_opts,
-                )
-            else:
-                w, h = QualityInspector.SAFE_NATIVE_SIZE
-                graph = self.builder.build_highres_preview(
-                    seed=seed, pag=plan.pag, positive_prompt=plan.positive_prompt,
-                    negative_prompt=plan.negative_prompt, width=w, height=h,
-                    steps=int(plan.native_steps or LIGHTNING_PREVIEW_STEPS),
-                )
-            return self._with_runtime_vae(plan, graph)
-        if plan.is_ultra:
-            graph = self.builder.build_ultra_native(
-                seed=seed, pag=plan.pag, positive_prompt=plan.positive_prompt,
-                negative_prompt=plan.negative_prompt, ipadapter_weight=plan.ipadapter_weight,
-                **plan.native_options,
-            )
-        else:
-            kwargs: dict[str, Any] = {
-                "seed": seed, "pag": plan.pag, "positive_prompt": plan.positive_prompt,
-                "negative_prompt": plan.negative_prompt, "ipadapter_weight": plan.ipadapter_weight,
-            }
-            if plan.native_steps is not None:
-                kwargs["steps"] = plan.native_steps
-            graph = self.builder.build_highres_native(**kwargs)
+        graph = self.builder.build_native(
+            seed=seed, pag=plan.pag, positive_prompt=plan.positive_prompt,
+            negative_prompt=plan.negative_prompt, ipadapter_weight=plan.ipadapter_weight,
+            **plan.native_options,
+            **self._vae_kwargs(plan, plan.native_options),
+        )
         if plan.guidance_interval is not None:
             graph = self.builder.inject_guidance_interval(graph, plan.guidance_interval)
-        return self._with_runtime_vae(plan, graph)
+        return graph
 
     def _eye_repair_graph(self, plan: _RenderPlan, item: _RenderItem, image_ref: str) -> dict[str, Any]:
         repair_seed = (item.seed + 9) & 0xFFFFFFFFFFFFFFFF
-        if plan.is_ultra:
-            graph = self.builder.build_ultra_eye_repair(
-                image_path=image_ref, seed=repair_seed, native_graph=item.native_graph,
-                lora_name=plan.finish_options.get("lora_name"),
-                lora_strength=plan.finish_options.get("lora_strength"),
-            )
-        else:
-            graph = self.builder.build_eye_repair(image_path=image_ref, seed=repair_seed, upscale=False)
-        return self._with_runtime_vae(plan, graph)
+        vae_override = (
+            {"vae_name": plan.finish_options["vae_name"]}
+            if "vae_name" in plan.finish_options
+            else ({} if plan.flags.fp16_vae else {"vae_name": None})
+        )
+        return self.builder.build_eye_repair(
+            image_path=image_ref, seed=repair_seed, native_graph=item.native_graph,
+            lora_name=plan.finish_options.get("lora_name"),
+            lora_strength=plan.finish_options.get("lora_strength"),
+            **vae_override,
+        )
 
     def _finish_graph(self, plan: _RenderPlan, item: _RenderItem, image_ref: str) -> dict[str, Any]:
-        if plan.is_ultra:
-            graph = self.builder.build_ultra_finish(
-                image_path=image_ref, seed=item.seed, pag=plan.pag, **plan.finish_options,
-            )
-        else:
-            kwargs: dict[str, Any] = {"image_path": image_ref, "seed": item.seed, "pag": plan.pag}
-            if plan.face_steps is not None:
-                kwargs["face_steps"] = plan.face_steps
-            if plan.hand_steps is not None:
-                kwargs["hand_steps"] = plan.hand_steps
-            graph = self.builder.build_highres_finish(**kwargs)
-        return self._with_runtime_vae(plan, graph)
+        return self.builder.build_finish(
+            image_path=image_ref, seed=item.seed, pag=plan.pag,
+            **plan.finish_options,
+            **self._vae_kwargs(plan, plan.finish_options),
+        )
 
     def _inspect(
         self, plan: _RenderPlan, path: Path, size: tuple[int, int], stage: str, *, strict: bool
@@ -910,12 +810,11 @@ class EmiliaRenderEngine:
     def _warm_cpu_side(self, plan: _RenderPlan) -> None:
         """Best-effort work for the idle CPU and disk while Stage 1 samples on the GPU."""
         self.inspector.warmup(run_pose=True)
-        if not plan.preview:
-            self._prewarm_stage2_files_in_ram(plan.flags)
+        self._prewarm_stage2_files_in_ram(plan.flags)
+
     async def _native_wave(self, plan: _RenderPlan, items: list[_RenderItem], run_dir: Path) -> None:
         """Stage 1: every seed (and its gate retries) in one process, inspection overlapping the next render."""
         numbered = len(items) > 1
-        # A retry decision needs the report first; otherwise inspection runs behind the next render.
         can_retry = plan.gated and plan.max_seed_retries > 0
         warmup: asyncio.Task[None] | None = None
         pending: tuple[_RenderItem, asyncio.Task[InspectionReport]] | None = None
@@ -957,7 +856,7 @@ class EmiliaRenderEngine:
                         )
                         item.attempts.append({"seed": item.seed, "generation": generation, "inspection": {}})
                         task = self._inspect(
-                            plan, item.native, self._native_expected_size(plan), "native", strict=plan.strict_seed_lock
+                            plan, item.native, QualityInspector.NATIVE_SIZE, "native", strict=plan.strict_seed_lock
                         )
                         if not can_retry:
                             pending = (item, task)
@@ -978,12 +877,10 @@ class EmiliaRenderEngine:
                         item.rejection = _native_rejection(plan, report)
                         break
         finally:
-            # The last inspection has been running while the Stage 1 process shut down.
             try:
                 await settle()
             finally:
                 if warmup is not None:
-                    # Warmup is an optimization; a real detector failure surfaces from inspection.
                     with contextlib.suppress(Exception):
                         await warmup
 
@@ -1000,7 +897,7 @@ class EmiliaRenderEngine:
             report = await task
             item.final_report = report
             if not report.dimensions_match:
-                item.rejection = "Finished output dimensions differ from the quality workflow contract."
+                item.rejection = "Finished output dimensions differ from the workflow contract."
             elif plan.gated and not report.passed:
                 item.rejection = "Finished image did not pass the quality gate."
             self._persist(plan, item, run_dir)
@@ -1047,41 +944,27 @@ class EmiliaRenderEngine:
             return
         native_report = item.native_report
         assert native_report is not None and item.native is not None and item.selected is not None
-        preview_w, preview_h = self._native_expected_size(plan)
-        guidance = (
-            f"{plan.profile} {preview_w}x{preview_h} preview"
-            if plan.preview
-            else (
-                ("Ultra Multi-Scale + PAG" if plan.pag else "Ultra Multi-Scale (832->1152->2304)")
-                if plan.is_ultra else ("PAG scale 1.0" if plan.pag else "baseline")
-            )
-        )
-        fast_overrides = {
+        guidance = "Multi-Scale + PAG" if plan.pag else "Multi-Scale (832->1152->2304)"
+        overrides = {
             key: value
             for key, value in {
-                "preview": plan.preview,
-                "native_steps": plan.native_steps, "face_steps": plan.face_steps,
-                "hand_steps": plan.hand_steps, "fp16_upscaler": plan.flags.fp16_upscaler,
-                "fp16_vae": plan.flags.fp16_vae, "fast_tiled_vae": plan.flags.fast_tiled_vae,
-                "guidance_interval": plan.guidance_interval, "resident_vram": plan.flags.resident_vram,
+                "native_steps": plan.native_steps,
+                "face_steps": plan.face_steps,
+                "hand_steps": plan.hand_steps,
+                "guidance_interval": plan.guidance_interval,
             }.items()
-            if value
+            if value is not None
         }
         receipt_path = (item.final or item.selected).with_suffix(".run.json")
         receipt: dict[str, Any] = {
             "seed": item.seed,
             "requested_seed": item.requested_seed,
-            "profile": plan.profile,
-            "preview": plan.preview,
+            "profile": "default",
             "status": "quality_rejected" if item.rejection else "completed",
             "rejection_reason": item.rejection,
             "guidance": guidance,
             "python": self._python_executable(),
-            "isolation": (
-                f"Single-stage {preview_w}x{preview_h} preview process; Stage 2 refinement omitted."
-                if plan.preview
-                else "Stage 1 process exited before the Stage 2 process started; no model overlap across stages."
-            ),
+            "isolation": "Stage 1 process exited before the Stage 2 process started; no model overlap across stages.",
             "native": str(item.native),
             "selected_native": str(item.selected),
             "final": str(item.final) if item.final is not None else None,
@@ -1098,7 +981,12 @@ class EmiliaRenderEngine:
                 "max_seed_retries": plan.max_seed_retries,
                 "native_options": plan.native_options,
                 "finish_options": plan.finish_options,
-                **({"fast_overrides": fast_overrides} if fast_overrides else {}),
+                "runtime_flags": {
+                    "fp16_upscaler": plan.flags.fp16_upscaler,
+                    "fp16_vae": plan.flags.fp16_vae,
+                    "fast_tiled_vae": plan.flags.fast_tiled_vae,
+                },
+                **({"overrides": overrides} if overrides else {}),
             },
             "quality_inspection": {
                 "native": native_report.to_dict(),
@@ -1120,12 +1008,10 @@ class EmiliaRenderEngine:
         )
         self.ledger.record_run(
             seed=item.seed,
-            mode=f"{plan.profile}_preview" if plan.preview else (f"{plan.profile}_pag" if plan.pag else plan.profile),
+            mode="default_pag" if plan.pag else "default",
             guidance=guidance,
             prompt_idea=plan.user_idea,
-            positive_prompt=actual_positive or plan.positive_prompt or (
-                self.config.ultra_positive_prompt if plan.is_ultra else self.config.base_positive_prompt
-            ),
+            positive_prompt=actual_positive or plan.positive_prompt or self.config.positive_prompt,
             native_path=str(item.native),
             final_path=str(item.final) if item.final is not None else None,
             native_sha256=native_report.pixel_sha256,

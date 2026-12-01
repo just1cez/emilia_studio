@@ -1,10 +1,10 @@
-# Emilia Studio (v2.1.0)
+# Emilia Studio (v3.0.0)
 
 <div align="center">
 
 **[简体中文](README.md) | English**
 
-*An Illustrious-XL character illustration pipeline for 8 GiB GPUs: declarative workflow builder, two-process isolated rendering, CPU-only quality gate, and SQLite experiment ledger.*
+*A single-profile Illustrious-XL character illustration pipeline for 8 GiB GPUs: declarative workflow builder, two-process isolated rendering, CPU-only quality gate, and SQLite experiment ledger.*
 
 </div>
 
@@ -20,21 +20,17 @@ Emilia Studio orchestrates `2304×3456` illustrations of Emilia (Re:Zero) on top
 
 ---
 
-## Two Profiles
+## Single Canonical Pipeline
 
-| | `quality` (baseline) | `ultra` (creative) |
-| :--- | :--- | :--- |
-| Default for | `render`, `benchmark`, `render-emilia-quality.ps1` | `batch`, `idea`, `ollama_comfyui_bridge.py` |
-| Stage 1 | Single pass `1152×1728`, 36 steps `dpmpp_2m_sde`/`karras`, CFG 5.5 | Pass 1 `832×1216`, 28 steps `dpmpp_2m_sde`/`beta`, CFG 4.5, `RescaleCFG 0.75` → tiled VAE + Lanczos → Pass 2 `1152×1728`, 18 steps `dpmpp_2m`/`beta`, denoise 0.40 |
-| LoRA | `emilia-re-zero-re` 0.80 | `Emilia_Rezero_Q-000005` Pass 1 0.25 / Pass 2 0 (base only) / Stage 2 0.25 |
-| IPAdapter | Plus Face 0.40, `linear`, `K+V`, 0–0.75 | Plus Face 0.18 (top-cropped single reference), `ease in-out`, `V only`, 0.15–0.50; full/upper body add a torso soft-masked Plus outfit reference at 0.35 |
-| Stage 2 | FaceDetailer 640/896, denoise 0.22; SAM hands 512/768, 0.24 | FaceDetailer 768/1024, crop 1.6×, 0.28; SAM hands crop 2.0×, 512/1024, 0.40, soft mask (`noise_mask_feather 8` enables DifferentialDiffusion, mask dilated 12 px) |
-| Output | RealESRGAN anime 6B 4× → Lanczos 0.5× = `2304×3456` | same |
-| Purpose | Fixed-seed bit-exact baseline (hashes below) | Scene presets, 5 outfits, angles, Puck, ice magic |
+`render`, `batch`, `idea`, `render-emilia-quality.ps1`, and `ollama_comfyui_bridge.py` all run the same multi-scale pipeline (legacy `quality`/`ultra` split and `--preview` were removed in v3.0):
 
-`--fast` (both profiles): FP16 RealESRGAN + `sdxl-vae-fp16-fix` + single-pass tiled VAE; `quality` 32 native steps, `ultra` 24 Pass 1 steps, 16 hand steps. Pixels no longer match the baseline.
-
-`--preview`: the official ByteDance [SDXL-Lightning](https://huggingface.co/ByteDance/SDXL-Lightning) 8-step standalone UNet, `832×1216`, Euler/`sgm_uniform`/CFG 1, reusing only the checkpoint's CLIP/VAE — no LoRA, IPAdapter, or Stage 2. It is a text-only composition draft without identity guarantees; negative prompts have no effect at CFG 1.
+| Stage | Configuration |
+| :--- | :--- |
+| Stage 1 Native | Pass 1 `832×1216`, 28 steps `dpmpp_2m_sde`/`beta`, CFG 4.5, `RescaleCFG 0.75` → single-pass `sdxl-vae-fp16-fix` tiled VAE + center-crop Lanczos → Pass 2 `1152×1728`, 18 steps `dpmpp_2m`/`beta`, denoise 0.40 |
+| LoRA | `Emilia_Rezero_Q-000005` (Pass 1 `0.25` / Pass 2 `0` base only / Stage 2 `0.25`; non-canonical outfits decouple `0.0 → 0.28`) |
+| IPAdapter | Plus Face `0.18` (top-cropped single reference), `ease in-out`, `V only`, `0.15–0.50`; full/upper body add a torso soft-masked Plus outfit reference at `0.35` |
+| Stage 2 Finish | FaceDetailer `768/1024`, crop `1.6×`, `denoise 0.28`; SAM hands crop `2.0×`, `512/1024`, `denoise 0.40`, soft mask (`noise_mask_feather 8` enables DifferentialDiffusion, dilated `12 px`); FP16 `channels_last` RealESRGAN anime 6B `4×` → Lanczos `0.5×` = `2304×3456` |
+| Creative Controls | 6 built-in scene presets, 5 outfits, 6 angles, Puck companion, ice magic, Chinese idea compilation |
 
 ---
 
@@ -105,24 +101,20 @@ Running `emilia` without arguments opens the interactive shell (`help <command>`
 ### 2. Render
 
 ```powershell
-# Creative profile: built-in scene + automatic gate
-emilia render --profile ultra --preset rose-garden --auto-gate
+# Built-in scene + automatic gate
+emilia render --preset rose-garden --auto-gate
 
 # Outfit / angle / Puck / ice magic
-emilia render --profile ultra --preset moonlit-balcony --outfit nightgown --angle three-quarter --puck --magic ice --auto-gate
+emilia render --preset moonlit-balcony --outfit nightgown --angle three-quarter --puck --magic ice --auto-gate
 
 # Chinese idea compiled by CPU-only Ollama
 emilia idea "爱蜜莉雅站在飘雪的月光庭院里微笑，双手轻捧冰晶花" --outfit cloak --magic blizzard --auto-gate
 
 # Batch: every seed shares one Stage 1 and one Stage 2 process
-emilia batch --profile ultra --preset rose-garden --seed 20261027 --count 4 --auto-gate
+emilia batch --preset rose-garden --seed 20261027 --count 4 --auto-gate
 
 # Baseline reproduction (bit-exact with the hashes below)
-.\render-emilia-quality.ps1 -Seed 20261027 -Profile quality
-
-# Acceleration / composition draft
-emilia render --profile quality --seed 20261027 --fast
-emilia pull sdxl-lightning-8step-unet; emilia render --profile ultra --preset rose-garden --preview
+.\render-emilia-quality.ps1 -Seed 20261027
 ```
 
 Exit codes: `0` success; `2` rejected by the gate (any seed of a batch); `1` failure; `130` interrupted.
@@ -130,12 +122,12 @@ Exit codes: `0` success; `2` rejected by the gate (any seed of a batch); `1` fai
 ### 3. Inspect and archive
 
 ```powershell
-emilia inspect app/output/emilia/ultra/03_finished_2x_00015_.png --stage final --require-full-body-pose
+emilia inspect app/output/emilia/default/03_finished_2x_00001_.png --stage final --require-full-body-pose
 emilia compare <a.png|a.run.json> <b.png|b.run.json> [--json]
 emilia gallery --limit 10 [--open 1]
 emilia export ./deliverables [--image <png|run.json>]
 emilia ledger stats | recent | compare --round-a 1 --round-b 5 | ingest --refresh
-emilia benchmark --limit 10 [--run --profile quality --seed 20261027]
+emilia benchmark --limit 10 [--run --seed 20261027]
 emilia clean --older-than-hours 1 [--dry-run]     # a running render holds a file lock and is never removed
 ```
 
@@ -147,13 +139,13 @@ emilia clean --older-than-hours 1 [--dry-run]     # a running render holds a fil
 
 | Command | Description |
 | :--- | :--- |
-| `render` | One seed through both stages (default `quality`). `--seed` defaults to the preset seed or `20261027` |
-| `batch` | Several seeds (default `ultra`). `--seeds A B C`, or `--seed S --count N` (default 2) |
-| `idea` | Chinese idea → Ollama → render (default `ultra`, random seed). `--style anime\|illustration\|cinematic` |
+| `render` | One seed through both stages. `--seed` defaults to the preset seed or `20261027` |
+| `batch` | Several seeds. `--seeds A B C`, or `--seed S --count N` (default 2) |
+| `idea` | Chinese idea → Ollama → render (random seed). `--style anime\|illustration\|cinematic` |
 | `inspect` | CPU inspection of one image. `--stage native\|final`, `--framing`, `--require-full-body-pose` |
 | `compare` / `gallery` / `export` | Side-by-side metrics; recent outputs; bundle with native, receipt and embedded workflow |
 | `ledger` / `benchmark` | `ingest\|stats\|recent\|compare`; timing summary or one live run |
-| `workflows` | Verifies the 5 default builder calls equal their canonical graphs (exit `2` on drift); `--sync-visual` rewrites GUI workflows |
+| `workflows` | Verifies the 2 default builder calls equal their canonical graphs (exit `2` on drift); `--sync-visual` rewrites GUI finish workflow |
 | `setup` / `doctor` / `pull` | Manifest check and `--sync`; environment check; model download |
 | `config init\|show\|set\|path` | TOML configuration. `set` accepts path keys and `comfy_host`, `comfy_port`, `quality_port`, `ollama_base`, `ollama_model` |
 | `presets` / `outfits` | 6 scene presets; 5 outfits (`--framing` previews the prompt) |
@@ -163,22 +155,16 @@ emilia clean --older-than-hours 1 [--dry-run]     # a running render holds a fil
 
 | Option | Description |
 | :--- | :--- |
-| `--profile quality\|ultra` | Profile |
 | `--preset NAME` / `--prompt TEXT` | Scene preset or custom positive prompt (mutually exclusive; not on `idea`) |
 | `--auto-gate` / `--max-retries N` | Gate, seed retry and eye repair; retry limit defaults to 2 |
-| `--pag` | `PerturbedAttentionGuidance`, scale 1.0 on `quality` and 0.8 on `ultra`; one extra UNet pass per step |
+| `--pag` | `PerturbedAttentionGuidance` (scale `0.8`; one extra UNet pass per step) |
 | `--port N` | Stage server port (default: configured `quality_port`, 8199) |
 | `--steps` / `--face-steps` / `--hand-steps` | Step overrides |
-| `--fast` / `--fp16-upscaler` / `--fp16-vae` / `--fast-tiled-vae` | Accelerations (not bit-exact); the FP16 upscaler runs channels_last |
 | `--guidance-interval [SIGMA]` | Stage 1 runs the conditional pass only (no CFG) once sigma <= SIGMA (default 0.35); ~1.3x faster sampling, pixels change |
-| `--resident-vram` | Stage servers use `--disable-dynamic-vram --reserve-vram 0.1`: quality sampling ~2x faster, but model loading is slower (single renders measured slower end to end) and Windows commit peaks ~8 GB higher; pixels change |
-| `--preview` | Lightning 8-step text-only draft; conflicts with `--fast`, `--pag`, `--guidance-interval` and Stage 2 options |
-| `--outfit` `--angle` `--puck` `--magic` | `ultra` only: `royal\|cloak\|frozen-bond\|sanctuary\|nightgown`; `auto\|front\|three-quarter\|side\|high-angle\|low-angle`; `none\|ice\|blizzard` |
-| `--reference-mode single\|paired` | `ultra` only: one face, or averaged front + three-quarter embeddings |
-| `--hires-bridge lanczos\|anime` | `ultra` only: Pass 1→2 pixel bridge |
-| `--checkpoint` `--garment-region` `--upscaler` `--secondary-upscaler` `--upscale-blend` | `ultra` only: checkpoint override; brooch/bodice/full-garment geometry-prior detailer; primary/secondary upscaler and blend |
-
-`render` and `batch` reject creative/ultra options on the `quality` profile.
+| `--outfit` `--angle` `--puck` `--magic` | `royal\|cloak\|frozen-bond\|sanctuary\|nightgown`; `auto\|front\|three-quarter\|side\|high-angle\|low-angle`; `none\|ice\|blizzard` |
+| `--reference-mode single\|paired` | Top-cropped single face, or averaged front + three-quarter embeddings |
+| `--hires-bridge lanczos\|anime` | Pass 1→2 pixel bridge |
+| `--checkpoint` `--garment-region` `--upscaler` `--secondary-upscaler` `--upscale-blend` | Checkpoint override; brooch/bodice/full-garment geometry-prior detailer; primary/secondary upscaler and blend |
 
 ---
 
@@ -190,7 +176,7 @@ Precedence: `EMILIA_*` environment > `--config` / `EMILIA_CONFIG_TOML` > user co
 | :--- | :--- |
 | `[paths]` | `root_dir` `app_dir` `output_dir` `temp_dir` `workflows_dir` `visual_workflows_dir` `conda_python` `ollama_exe` `resources_dir` |
 | `[services]` | `comfy_host` `comfy_port` `quality_port` `ollama_base` `ollama_model` `stage_timeout_s` `stall_timeout_s` (≤0 disables) |
-| `[models]` | `ultra_lora_name` (missing file fails; no fallback) |
+| `[models]` | `lora_name` (legacy `ultra_lora_name` accepted; missing file fails, no fallback) |
 
 ---
 
@@ -198,10 +184,9 @@ Precedence: `EMILIA_*` environment > `--config` / `EMILIA_CONFIG_TOML` > user co
 
 Seed `20261027`, `pag=False`, no `--auto-gate`; decoded-pixel SHA-256 (`hashlib.sha256(Image.open(p).tobytes())`):
 
-| Profile | Native | Final |
+| Run | Native | Final |
 | :--- | :--- | :--- |
-| `quality` | `3b58d9daf2770d0ad7e87b971912b854e1e7495f9e99a09f348af9bf258c9425` | `d7fe10c200535d8656ab633248ca7cc651ee6d2e60bd309c23c43fa1ce5af63e` |
-| `quality --fast` | — | `a97a5cbff467816b53049c710b88c1f25ce7ed58b49c0d5c342b572fd6db3f9d` |
+| `emilia render --seed 20261027` (v3.0 default) | `3b83ca8e5b13678d0fe28952eee99fe96cb6a9983f27d7315d03d5e0d42245a1` | `367f0d23059d4a9ad075383898f9c6e845bf3ad0d257b12286eab3ab1524b4e1` |
 
 These hashes hold only on the reference workstation (CMP 40HX, PyTorch 2.13.0+cu130, cuDNN 9.20, the versions in `requirements-inference.txt`); another GPU, driver or library version changes the pixels, so record a new baseline with the same command on a new machine. If a hash differs here, rule out the hardware first: `python gpu_profile.py status` shows clock offsets; `gpu_profile.py reset` (elevated) removes them for a control run. `ultra` hashes and their history are in [PROGRESS.md](PROGRESS.md).
 
@@ -233,16 +218,16 @@ All verified to keep decoded pixels unchanged on the fixed seed and the historic
 
 ```text
 emilia_studio/       controller: cli / commands / tui / config / _version / workflows / compiler / engine / inspector / inspection_worker / ledger / runtime_env
-workflows/api/       29 .api.json: 5 canonical graphs (builder-verified), emilia_lora_native template, 23 historical experiments
-workflows/visual/    Emilia_01..10 GUI workflows (08–10 rewritten by workflows --sync-visual)
+workflows/api/       2 canonical graphs (emilia_native / emilia_finish, builder-verified) + 29 archived experiments in archive/
+workflows/visual/    Emilia_01..10 GUI workflows (09 rewritten by workflows --sync-visual)
 workflows/reports/   ablation, image-quality and hardware reports; WORKFLOW_DECISIONS.txt is the decision record
-patches/             4 git patches + emilia_runtime_patches (EmiliaRelativeGarmentSEGS, EmiliaCheckpointConditioning, source-signature checks)
+patches/             4 git patches + emilia_runtime_patches (EmiliaRelativeGarmentSEGS, EmiliaGuidanceInterval, source-signature checks)
 assets/              official_face_center_clean.png + 10 design crops in official_references/
 scripts/             10-seed benchmark runner/evaluator, shared PowerShell interpreter resolver
-tests/               10 top-level modules + 5 operator modules in comfy_core/
+tests/               9 top-level modules + 5 operator modules in comfy_core/
 packaging/           PyInstaller spec and Windows build script
 render-emilia-quality.ps1 · start-comfyui.ps1 · ollama_comfyui_bridge.py · gpu_profile.py · install-gpu-profile-task.ps1
-config.example.toml · models_manifest.json (11 required + 4 experimental models, references, pinned commits and patches, inference torch build) · requirements-inference.txt (exact inference-environment pins)
+config.example.toml · models_manifest.json (11 required models, references, pinned commits and patches, inference torch build) · requirements-inference.txt (exact inference-environment pins)
 ```
 
 `app/` is ignored by Git. It is not a clean upstream checkout; upgrading ComfyUI or a custom node requires regenerating its patch.

@@ -1,5 +1,5 @@
 {
-  "schema_version": "2.0",
+  "schema_version": "3.0",
   "description": "Required model weights, reference assets, and the pinned, patched runtime checkouts for Emilia Studio.",
   "comfyui": {
     "name": "ComfyUI",
@@ -27,14 +27,16 @@
       "purpose": "Base SDXL anime checkpoint"
     },
     {
-      "key": "emilia-lora-legacy",
-      "name": "Emilia (Re:Zero) LoRA",
-      "relative_path": "models/loras/emilia-re-zero-re.safetensors",
-      "size_bytes": 228466588,
+      "key": "sdxl-vae-fp16-fix",
+      "name": "SDXL VAE FP16 Fix",
+      "relative_path": "models/vae/sdxl-vae-fp16-fix.safetensors",
+      "size_bytes": 334641162,
       "stage": "both",
-      "source_url": "https://civitai.com/",
-      "manual_instructions": "No verified public download URL is available. Obtain the original Emilia (Re:Zero) SDXL LoRA from its creator or your existing installation, confirm its identity and license, and place it at models/loras/emilia-re-zero-re.safetensors under your ComfyUI directory. Expected installed size: 228466588 bytes. The previously listed Civitai version ID was unverified and has been removed; do not substitute a model based only on its filename or size.",
-      "purpose": "Character identity LoRA (strength 0.8/0.8)"
+      "download_url": "https://huggingface.co/madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl.vae.safetensors",
+      "sha256": "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1",
+      "source_url": "https://huggingface.co/madebyollin/sdxl-vae-fp16-fix",
+      "license": "MIT",
+      "purpose": "Default FP16-safe SDXL VAE used across Stage 1 and Stage 2"
     },
     {
       "key": "emilia-lora-canonical",
@@ -43,8 +45,8 @@
       "size_bytes": 228457236,
       "stage": "both",
       "source_url": "https://civitai.com/",
-      "manual_instructions": "No verified public download URL is available. Obtain the original Emilia Re:Zero Canonical Outfit SDXL LoRA from its creator or your existing installation, confirm its identity and license, and place it at models/loras/Emilia_Rezero_Q-000005.safetensors under your ComfyUI directory. Expected installed size: 228457236 bytes. The previously listed Civitai version ID was unverified and has been removed; do not substitute a model based only on its filename or size.",
-      "purpose": "Canonical anime outfit LoRA (3-tier scalloped peplum, split front tabard, gold 4-leaf clover motif)"
+      "manual_instructions": "No verified public download URL is available. Obtain the original Emilia Re:Zero Canonical Outfit SDXL LoRA from its creator or your existing installation, confirm its identity and license, and place it at models/loras/Emilia_Rezero_Q-000005.safetensors under your ComfyUI directory. Expected installed size: 228457236 bytes. Do not substitute a model based only on its filename or size.",
+      "purpose": "Canonical anime outfit LoRA (3-tier scalloped peplum, split front tabard, gold emblem motif)"
     },
     {
       "key": "ipadapter-face",
@@ -55,7 +57,7 @@
       "download_url": "https://huggingface.co/h94/IP-Adapter/resolve/main/sdxl_models/ip-adapter-plus-face_sdxl_vit-h.safetensors",
       "sha256": "677ad8860204f7d0bfba12d29e6c31ded9beefdf3e4bbd102518357d31a292c1",
       "source_url": "https://huggingface.co/api/models/h94/IP-Adapter/tree/main/sdxl_models",
-      "purpose": "Official face reference conditioning (weight 0.40, end_at 0.75)"
+      "purpose": "Top-cropped face identity conditioning (weight 0.18, V only, 0.15-0.50)"
     },
     {
       "key": "ipadapter-plus",
@@ -66,7 +68,7 @@
       "download_url": "https://huggingface.co/h94/IP-Adapter/resolve/main/sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors",
       "sha256": "3f5062b8400c94b7159665b21ba5c62acdcd7682262743d7f2aefedef00e6581",
       "source_url": "https://huggingface.co/api/models/h94/IP-Adapter/tree/main/sdxl_models",
-      "purpose": "Spatial-masked official skirt & bodice geometry conditioning (weight 0.45, V only)"
+      "purpose": "Spatial-masked official skirt & bodice geometry conditioning (weight 0.35, V only, 0.10-0.50)"
     },
     {
       "key": "clip-vit-h",
@@ -77,7 +79,7 @@
       "download_url": "https://huggingface.co/h94/IP-Adapter/resolve/main/models/image_encoder/model.safetensors",
       "sha256": "6ca9667da1ca9e0b0f75e46bb030f7e011f44f86cbfb8d5a36590fcd7507b030",
       "source_url": "https://huggingface.co/api/models/h94/IP-Adapter/tree/main/models/image_encoder",
-      "purpose": "CLIP Vision encoder for IPAdapter Plus Face"
+      "purpose": "CLIP Vision encoder for IPAdapter Plus Face and Outfit"
     },
     {
       "key": "realesrgan-anime",
@@ -88,7 +90,7 @@
       "download_url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
       "sha256": "f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da",
       "source_url": "https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.2.4",
-      "purpose": "4x anime upscaler (followed by 0.5x Lanczos downsample to 2304x3456)"
+      "purpose": "FP16 channels_last 4x anime upscaler (followed by 0.5x Lanczos downsample to 2304x3456)"
     },
     {
       "key": "sam-vit-b",
@@ -122,8 +124,7 @@
       "sha256": "3991202eb69e9ddcb3b9ba80cdeb41e734ffaf844403d6c9f47d515cd88c6f29",
       "source_url": "https://huggingface.co/api/models/Bingsu/adetailer/tree/main",
       "purpose": "Hand bounding box detection for ImpactSimpleDetectorSEGS and CPU QualityInspector"
-    }
-    ,
+    },
     {
       "key": "yolo-pose",
       "name": "YOLOv8n Pose Keypoint Detector",
@@ -136,53 +137,7 @@
       "purpose": "CPU-only full-body standing & ankle completeness verification in QualityInspector"
     }
   ],
-  "experimental_models": [
-    {
-      "key": "illustrious-xl-1.1",
-      "name": "Illustrious XL v1.1 (optional comparison)",
-      "relative_path": "models/checkpoints/Illustrious-XL-v1.1.safetensors",
-      "size_bytes": 6938040728,
-      "sha256": "536863e9f0c13b0ce834e2f8a19ada425ee4f722c0ad3d0051ec7e6adaa8156c",
-      "download_url": "https://huggingface.co/OnomaAIResearch/Illustrious-XL-v1.1/resolve/main/Illustrious-XL-v1.1.safetensors",
-      "source_url": "https://huggingface.co/OnomaAIResearch/Illustrious-XL-v1.1",
-      "license": "SDXL license; see upstream model card"
-    },
-    {
-      "key": "animesharp",
-      "name": "4x AnimeSharp (optional, non-commercial)",
-      "relative_path": "models/upscale_models/4x-AnimeSharp.safetensors",
-      "size_bytes": 33467822,
-      "sha256": "7fc60054d291579acac4fb537efd91c80611cbd281ef8b90f434048cc1313b39",
-      "download_url": "https://huggingface.co/Kim2091/AnimeSharp/resolve/main/4x-AnimeSharp.safetensors",
-      "source_url": "https://huggingface.co/Kim2091/AnimeSharp",
-      "license": "CC-BY-NC-SA-4.0"
-    }
-    ,
-    {
-      "key": "sdxl-vae-fp16-fix",
-      "name": "SDXL VAE FP16 Fix (optional fast mode)",
-      "relative_path": "models/vae/sdxl-vae-fp16-fix.safetensors",
-      "size_bytes": 334641162,
-      "sha256": "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1",
-      "download_url": "https://huggingface.co/madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl.vae.safetensors",
-      "source_url": "https://huggingface.co/madebyollin/sdxl-vae-fp16-fix",
-      "license": "MIT"
-    }
-    ,
-    {
-      "key": "sdxl-lightning-8step-unet",
-      "name": "ByteDance SDXL-Lightning 8-step UNet (optional text-only preview)",
-      "relative_path": "models/diffusion_models/sdxl_lightning_8step_unet.safetensors",
-      "size_bytes": 5135149736,
-      "sha256": "471d8260fda0b17b8906feb24573ce64933d4b6b99ba7a1fa43ca051b994e869",
-      "stage": "preview",
-      "download_url": "https://huggingface.co/ByteDance/SDXL-Lightning/resolve/c9a24f48e1c025556787b0c58dd67a091ece2e44/sdxl_lightning_8step_unet.safetensors",
-      "source_url": "https://huggingface.co/api/models/ByteDance/SDXL-Lightning/tree/c9a24f48e1c025556787b0c58dd67a091ece2e44",
-      "workflow_url": "https://huggingface.co/ByteDance/SDXL-Lightning/blob/c9a24f48e1c025556787b0c58dd67a091ece2e44/comfyui/sdxl_lightning_workflow_full.json",
-      "license": "openrail++ (see official ByteDance model license)",
-      "purpose": "Opt-in official distilled UNet text-only preview: exactly 8 steps, CFG 1, Euler, sgm_uniform, denoise 1. Reuses the installed checkpoint CLIP/VAE, without its UNet or character LoRA/IPAdapter conditioning in sampling. Negative-prompt guidance is inactive at CFG 1. Outfit and angle are text-only; no production identity, composition or wall-clock guarantee. Production graphs never load this model."
-    }
-  ],
+  "experimental_models": [],
   "reference_assets": [
     {
       "name": "Official Clean Center Face Reference",
@@ -194,7 +149,7 @@
       "name": "Official Emilia Three-Quarter Face Reference",
       "relative_path": "input/emilia_official_face_3q.png",
       "size_bytes": 163721,
-      "purpose": "Official three-quarter face reference for ultra paired/angled IPAdapter conditioning"
+      "purpose": "Official three-quarter face reference for paired/angled IPAdapter conditioning"
     },
     {
       "name": "Official Emilia Skirt & Bodice Reference Sheet",

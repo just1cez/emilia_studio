@@ -198,10 +198,9 @@ def test_rejected_seed_exhaustion_never_finishes_and_saves_receipt(pipeline):
     engine, sequence, calls, servers = pipeline
     sequence.extend(["reject", "reject"])
     with pytest.raises(QualityGateRejected) as caught:
-        asyncio.run(engine.render_quality_pipeline(seed=123, strict_seed_lock=False, max_seed_retries=1))
+        asyncio.run(engine.render_pipeline(seed=123, strict_seed_lock=False, max_seed_retries=1))
     assert [name for name, _ in calls] == ["native", "native_retry_2"]
     assert servers == ["native"]
-    # The receipt sits beside the rejected image, where the ledger scan finds it.
     assert caught.value.receipt_path.parent == engine.config.output_dir
     receipt = json.loads(caught.value.receipt_path.read_text(encoding="utf-8"))
     assert receipt["status"] == "quality_rejected"
@@ -214,9 +213,8 @@ def test_rejected_seed_exhaustion_never_finishes_and_saves_receipt(pipeline):
 def test_retry_acceptance_reaches_finish(pipeline):
     engine, sequence, calls, servers = pipeline
     sequence.extend(["reject", "accept", "accept"])
-    receipt = asyncio.run(engine.render_quality_pipeline(seed=123, strict_seed_lock=False, max_seed_retries=1))
+    receipt = asyncio.run(engine.render_pipeline(seed=123, strict_seed_lock=False, max_seed_retries=1))
     assert [name for name, _ in calls] == ["native", "native_retry_2", "finish"]
-    # The retry reuses the Stage 1 process; Stage 2 starts only after it.
     assert servers == ["native", "finish"]
     assert receipt["seed"] == 1123
     assert receipt["quality_inspection"]["final"]["passed"]
@@ -226,23 +224,22 @@ def test_retry_acceptance_reaches_finish(pipeline):
 def test_strict_seed_lock_preserves_stage_sequence_and_seed(pipeline, kind):
     engine, sequence, calls, _ = pipeline
     sequence.extend([kind, kind])
-    receipt = asyncio.run(engine.render_quality_pipeline(seed=123, strict_seed_lock=True, max_seed_retries=3, auto_eye_repair=True))
+    receipt = asyncio.run(engine.render_pipeline(seed=123, strict_seed_lock=True, max_seed_retries=3, auto_eye_repair=True))
     assert [name for name, _ in calls] == ["native", "finish"]
     assert receipt["seed"] == 123
     assert len(receipt["attempts"]) == 1
     assert not receipt["quality_inspection"]["native"]["passed"]
     assert receipt["quality_inspection"]["native"]["effective_action"] == "accept"
     assert receipt["quality_inspection"]["eye_repair"] is None
-    assert calls[0][1] == engine.builder.build_highres_native(seed=123, ipadapter_weight=0.40)
-    assert calls[1][1] == engine.builder.build_highres_finish(image_path=_output_ref(receipt["native"]), seed=123)
+    assert calls[0][1] == engine.builder.build_native(seed=123, ipadapter_weight=0.18)
+    assert calls[1][1] == engine.builder.build_finish(image_path=_output_ref(receipt["native"]), seed=123)
 
 
-@pytest.mark.parametrize("profile", ["quality", "ultra"])
 @pytest.mark.parametrize("repaired_kind", ["reject", "repair", "accept"])
-def test_eye_repair_is_reinspected_before_finish(pipeline, profile, repaired_kind):
+def test_eye_repair_is_reinspected_before_finish(pipeline, repaired_kind):
     engine, sequence, calls, servers = pipeline
     sequence.extend(["repair", repaired_kind, "accept"])
-    operation = engine.render_quality_pipeline(profile=profile, strict_seed_lock=False, auto_eye_repair=True)
+    operation = engine.render_pipeline(strict_seed_lock=False, auto_eye_repair=True)
     if repaired_kind == "accept":
         receipt = asyncio.run(operation)
         assert [name for name, _ in calls] == ["native", "eye_repair", "finish"]
@@ -262,35 +259,26 @@ def test_final_rejection_has_receipt_without_success(pipeline):
     engine, sequence, calls, _ = pipeline
     sequence.extend(["accept", "reject"])
     with pytest.raises(QualityGateRejected) as caught:
-        asyncio.run(engine.render_quality_pipeline(strict_seed_lock=False))
+        asyncio.run(engine.render_pipeline(strict_seed_lock=False))
     assert [name for name, _ in calls] == ["native", "finish"]
     assert Path(caught.value.receipt["final"]).is_file()
     assert caught.value.receipt_path.is_file()
 
 
-@pytest.mark.parametrize("options", [{"native_options": {"hires_steps": 12}}, {"finish_options": {"garment_region": "full_garment"}}])
-def test_quality_profile_rejects_tuning_before_stages(pipeline, options):
-    engine, _, calls, _ = pipeline
-    with pytest.raises(ValueError):
-        asyncio.run(engine.render_quality_pipeline(**options))
-    assert not calls
-
-
 @pytest.mark.parametrize("options", [{"native_options": {"width": 64}}, {"finish_options": {"seed": 9}}, {"finish_options": {"upscale_factor": 1}}])
-def test_ultra_rejects_nonwhitelisted_options_before_stages(pipeline, options):
+def test_pipeline_rejects_nonwhitelisted_options_before_stages(pipeline, options):
     engine, _, calls, _ = pipeline
     with pytest.raises(ValueError):
-        asyncio.run(engine.render_quality_pipeline(profile="ultra", **options))
+        asyncio.run(engine.render_pipeline(**options))
     assert not calls
 
 
 def test_ledger_error_propagates_after_receipt_saved(pipeline):
     engine, sequence, _, _ = pipeline
     sequence.extend(["reject"])
-    # A real filesystem/SQLite failure, not a swallowed mock exception.
     engine.ledger.db_path = engine.config.output_dir
     with pytest.raises(Exception) as caught:
-        asyncio.run(engine.render_quality_pipeline(strict_seed_lock=False))
+        asyncio.run(engine.render_pipeline(strict_seed_lock=False))
     assert not isinstance(caught.value, QualityGateRejected)
     receipts = list(engine.config.output_dir.glob("*.run.json"))
     assert len(receipts) == 1
@@ -299,10 +287,9 @@ def test_ledger_error_propagates_after_receipt_saved(pipeline):
 
 def test_settled_seeds_keep_receipts_when_a_later_seed_crashes(pipeline):
     engine, sequence, calls, _ = pipeline
-    # Seed 1 is rejected by the gate, seed 2 finishes, seed 3 crashes inside Stage 2.
     sequence.extend(["reject", "accept", "accept", "accept", "crash"])
     with pytest.raises(RuntimeError, match="simulated ComfyUI failure"):
-        asyncio.run(engine.render_batch_pipeline(seeds=[1, 2, 3], profile="quality", strict_seed_lock=False))
+        asyncio.run(engine.render_batch_pipeline(seeds=[1, 2, 3], strict_seed_lock=False))
     receipts = sorted(
         (json.loads(path.read_text(encoding="utf-8")) for path in engine.config.output_dir.glob("*.run.json")),
         key=lambda receipt: receipt["requested_seed"],
@@ -345,21 +332,21 @@ def test_required_eye_repair_disabled_stops_before_finish(pipeline):
     engine, sequence, calls, _ = pipeline
     sequence.append("repair")
     with pytest.raises(QualityGateRejected) as caught:
-        asyncio.run(engine.render_quality_pipeline(strict_seed_lock=False, auto_eye_repair=False))
+        asyncio.run(engine.render_pipeline(strict_seed_lock=False, auto_eye_repair=False))
     assert [name for name, _ in calls] == ["native"]
     assert caught.value.receipt["quality_inspection"]["native"]["recommended_action"] == "repair_eyes"
 
 
-def test_ultra_options_reach_real_builders_and_receipt(pipeline):
+def test_stage_options_reach_real_builders_and_receipt(pipeline):
     engine, sequence, calls, _ = pipeline
     sequence.extend(["accept", "accept"])
     native_options = {"hires_steps": 12, "reference_mode": "single", "camera_angle": "auto"}
     finish_options = {"face_denoise": 0.21, "hand_steps": 14, "upscale_blend_strength": 0.0}
-    receipt = asyncio.run(engine.render_quality_pipeline(
-        seed=123, profile="ultra", native_options=native_options, finish_options=finish_options,
+    receipt = asyncio.run(engine.render_pipeline(
+        seed=123, native_options=native_options, finish_options=finish_options,
     ))
-    assert calls[0][1] == engine.builder.build_ultra_native(seed=123, ipadapter_weight=0.18, **native_options)
-    assert calls[1][1] == engine.builder.build_ultra_finish(image_path=_output_ref(receipt["native"]), seed=123, **finish_options)
+    assert calls[0][1] == engine.builder.build_native(seed=123, ipadapter_weight=0.18, **native_options)
+    assert calls[1][1] == engine.builder.build_finish(image_path=_output_ref(receipt["native"]), seed=123, **finish_options)
     assert receipt["selected_settings"]["native_options"] == native_options
     assert receipt["selected_settings"]["finish_options"] == finish_options
 
@@ -409,7 +396,7 @@ def test_pose_completeness_rejects_seated_full_body_and_accepts_standing():
 def test_batch_pipeline_reuses_same_stage_sessions_and_isolates_stages(pipeline):
     engine, sequence, calls, servers = pipeline
     sequence.extend(["accept"] * 6)
-    receipts = asyncio.run(engine.render_batch_pipeline(seeds=[1001, 1002, 1003], profile="ultra"))
+    receipts = asyncio.run(engine.render_batch_pipeline(seeds=[1001, 1002, 1003]))
     assert [r["requested_seed"] for r in receipts] == [1001, 1002, 1003]
     assert servers == ["native", "finish"]
     assert [name for name, _ in calls] == ["native_1", "native_2", "native_3", "finish_1", "finish_2", "finish_3"]
@@ -419,28 +406,25 @@ def test_batch_pipeline_reuses_same_stage_sessions_and_isolates_stages(pipeline)
 
 def test_batch_eye_repair_reuses_finish_stage_server_without_extra_boot(pipeline):
     engine, sequence, calls, servers = pipeline
-    vae = engine.config.app_dir / "models" / "vae" / "sdxl-vae-fp16-fix.safetensors"
-    vae.parent.mkdir(parents=True)
-    vae.write_bytes(b"vae")
     sequence.extend(["repair", "accept", "accept", "accept", "accept"])
     receipts = asyncio.run(
         engine.render_batch_pipeline(
             seeds=[2001, 2002],
-            profile="quality",
             strict_seed_lock=False,
             auto_eye_repair=True,
-            native_steps=32,
+            native_steps=24,
             hand_steps=16,
-            fp16_upscaler=True,
-            fp16_vae=True,
-            fast_tiled_vae=True,
         )
     )
     assert all(r["status"] == "completed" for r in receipts)
     assert servers == ["native", "finish"]
     assert [name for name, _ in calls] == ["native_1", "native_2", "eye_repair_1", "finish_1", "finish_2"]
-    assert receipts[0]["selected_settings"]["fast_overrides"]["fp16_upscaler"] is True
-    assert receipts[0]["selected_settings"]["fast_overrides"]["fp16_vae"] is True
+    assert receipts[0]["selected_settings"]["runtime_flags"] == {
+        "fp16_upscaler": True,
+        "fp16_vae": True,
+        "fast_tiled_vae": True,
+    }
+    assert receipts[0]["selected_settings"]["overrides"] == {"native_steps": 24, "hand_steps": 16}
 
 
 def test_unmeasurable_eyes_are_reported_unverified_not_violet(tmp_path):
@@ -483,24 +467,6 @@ def test_silent_worker_times_out_with_its_stderr_and_is_stopped():
         worker.request({}, timeout=3)
     assert "loading detector" in str(caught.value)
     assert not worker.alive
-
-
-def test_preview_mode_runs_single_stage_832x1216_and_indexes_ledger(pipeline):
-    engine, sequence, calls, servers = pipeline
-    sequence.extend(["accept"])
-    from emilia_studio.workflows import LIGHTNING_PREVIEW_UNET
-
-    weights = engine.config.app_dir / "models" / "diffusion_models" / LIGHTNING_PREVIEW_UNET
-    weights.parent.mkdir(parents=True)
-    weights.touch()
-    receipt = asyncio.run(engine.render_quality_pipeline(seed=20261027, profile="ultra", preview=True))
-    assert servers == ["native"]
-    assert [name for name, _ in calls] == ["native"]
-    assert receipt["preview"] is True
-    assert receipt["status"] == "completed"
-    assert receipt["final"] == receipt["selected_native"]
-    recent = engine.ledger.list_recent_runs(limit=1)
-    assert recent[0]["mode"] == "ultra_preview"
 
 
 def test_adaptive_iris_localization_handles_angled_tilted_eyes_and_single_profile_eye():
@@ -607,12 +573,12 @@ def test_stage_server_clears_inherited_fast_env_vars_and_pose_gate_respects_seat
     (tmp_path / "app").mkdir()
     engine = EmiliaRenderEngine(config=cfg)
     with pytest.raises(RuntimeError, match="stop-after-env-capture"):
-        asyncio.run(engine._stage_server("native", tmp_path, 8199, RuntimeFlags()).__aenter__())
+        asyncio.run(engine._stage_server("native", tmp_path, 8199, RuntimeFlags(fp16_upscaler=False, fp16_vae=False, fast_tiled_vae=False)).__aenter__())
     assert "EMILIA_FP16_UPSCALER" not in captured_env
     assert "EMILIA_FAST_TILED_VAE" not in captured_env
 
     plan_seated = engine._plan(
-        port=8199, pag=False, profile="ultra",
+        port=8199, pag=False,
         positive_prompt="1girl, emilia, sitting on a garden bench", negative_prompt=None,
         ipadapter_weight=0.18, user_idea=None, strict_seed_lock=False, auto_eye_repair=True,
         max_seed_retries=2, native_options={"framing": "full_body"}, finish_options=None,
@@ -620,7 +586,7 @@ def test_stage_server_clears_inherited_fast_env_vars_and_pose_gate_respects_seat
     )
     assert plan_seated.require_pose is False
     plan_standing = engine._plan(
-        port=8199, pag=False, profile="ultra",
+        port=8199, pag=False,
         positive_prompt="1girl, emilia, standing on a garden path", negative_prompt=None,
         ipadapter_weight=0.18, user_idea=None, strict_seed_lock=False, auto_eye_repair=True,
         max_seed_retries=2, native_options={"framing": "full_body"}, finish_options=None,

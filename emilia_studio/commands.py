@@ -69,9 +69,8 @@ def add_commands(sub):
     p.add_argument('--image', type=Path, default=None, help='Specific PNG or .run.json to export (defaults to latest)')
     p = sub.add_parser('benchmark', help='Summarize historical render performance or run a 1-seed smoke check')
     p.add_argument('--limit', type=int, default=10, help='Number of recent runs to summarize')
-    p.add_argument('--run', action='store_true', help='Execute a live quality pipeline render before summarizing')
+    p.add_argument('--run', action='store_true', help='Execute a live pipeline render before summarizing')
     p.add_argument('--seed', type=int, default=20261027, help='Seed for live benchmark run')
-    p.add_argument('--profile', choices=('quality', 'ultra'), default='quality')
     p = sub.add_parser('clean', help='Clean isolated stage temp folders in temp_dir')
     p.add_argument('--dry-run', action='store_true', help='List candidate temp folders without deleting')
     p.add_argument('--older-than-hours', type=float, default=1.0, help='Minimum age in hours before removal (0 for all finished stage dirs)')
@@ -85,7 +84,7 @@ def handle(args, config, main, parser):
         if cmd == 'banner':
             return 0
         print('Commands: config, doctor, pull, presets, outfits, render, batch, idea, inspect, gallery, compare, export, benchmark, clean, ledger, workflows, setup')
-        print('Example: render --profile ultra --preset rose-garden --outfit royal --angle three-quarter\nUse help or COMMAND --help. Type exit to leave.')
+        print('Example: render --preset rose-garden --outfit royal --angle three-quarter --auto-gate\nUse help or COMMAND --help. Type exit to leave.')
         if not sys.stdin.isatty():
             return 0
         while True:
@@ -153,7 +152,7 @@ def handle(args, config, main, parser):
         if args.name:
             from .compiler import OllamaPromptCompiler
             preset = BUILTIN_SCENE_PRESETS[args.name]
-            print(OllamaPromptCompiler(config).build_emilia_ultra_prompt(preset['tags'], preset['framing']))
+            print(OllamaPromptCompiler(config).build_emilia_prompt(preset['tags'], preset['framing']))
         else:
             print(render_table(['Preset', 'Scene', 'Seed'], [[k, v['title'], str(v['default_seed'])] for k, v in BUILTIN_SCENE_PRESETS.items()]))
         return 0
@@ -163,8 +162,8 @@ def handle(args, config, main, parser):
             spec = EMILIA_OUTFIT_MODES[args.name]
             compiler = OllamaPromptCompiler(config)
             scene = 'standing gracefully, gentle smile, looking at viewer'
-            pos = compiler.build_emilia_ultra_prompt(scene, args.framing, outfit=args.name)
-            neg = compiler.build_emilia_ultra_negative(outfit=args.name, framing=args.framing, scene_and_pose_tags=scene)
+            pos = compiler.build_emilia_prompt(scene, args.framing, outfit=args.name)
+            neg = compiler.build_emilia_negative(outfit=args.name, framing=args.framing, scene_and_pose_tags=scene)
             print(json.dumps({
                 'outfit': args.name,
                 'title': spec['title'],
@@ -348,7 +347,7 @@ def handle(args, config, main, parser):
             import asyncio
             from .engine import EmiliaRenderEngine
             engine = EmiliaRenderEngine(config=config)
-            asyncio.run(engine.render_quality_pipeline(seed=args.seed, port=config.quality_port, profile=args.profile, strict_seed_lock=True))
+            asyncio.run(engine.render_pipeline(seed=args.seed, port=config.quality_port, strict_seed_lock=True))
         ledger = ExperimentLedger(config=config)
         ledger.ingest_existing_artifacts()
         stats = ledger.get_summary_stats()
@@ -376,7 +375,7 @@ def handle(args, config, main, parser):
         from .engine import run_is_active
 
         cutoff = time.time() - args.older_than_hours * 3600.0
-        prefixes = ('quality_', 'ultra_')
+        prefixes = ('default_', 'quality_', 'ultra_')
         candidates: list[tuple[Path, int]] = []
         active: list[str] = []
         for entry in sorted(temp_root.iterdir()):

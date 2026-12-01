@@ -1,11 +1,145 @@
 {
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "official_face_center_clean.png"
+    },
+    "_meta": {
+      "title": "Official clean center face reference"
+    }
+  },
   "4": {
     "class_type": "CheckpointLoaderSimple",
     "inputs": {
-      "ckpt_name": "animagine-xl-4.0-opt.safetensors"
+      "ckpt_name": "Illustrious-XL-v0.1.safetensors"
     },
     "_meta": {
-      "title": "动漫模型 · Animagine XL 4.0 Opt"
+      "title": "Illustrious XL v0.1"
+    }
+  },
+  "10": {
+    "class_type": "LoraLoader",
+    "inputs": {
+      "model": [
+        "4",
+        0
+      ],
+      "clip": [
+        "4",
+        1
+      ],
+      "lora_name": "Emilia_Rezero_Q-000005.safetensors",
+      "strength_model": 0.25,
+      "strength_clip": 0.25
+    },
+    "_meta": {
+      "title": "Emilia Canonical Outfit LoRA (Base Pass)"
+    }
+  },
+  "11": {
+    "class_type": "LoraLoader",
+    "inputs": {
+      "model": [
+        "4",
+        0
+      ],
+      "clip": [
+        "4",
+        1
+      ],
+      "lora_name": "Emilia_Rezero_Q-000005.safetensors",
+      "strength_model": 0.0,
+      "strength_clip": 0.0
+    },
+    "_meta": {
+      "title": "Emilia LoRA (1152x1728 Hires Refinement Pass)"
+    }
+  },
+  "6": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "masterpiece, best quality, absurdres, anime key visual, 1girl, solo, full body, medium-long shot, standing, head to toe, boots visible, slender, slim figure, outdoors, standing on a sunlit stone garden path, blooming white roses, stone archway, blue sky, soft golden hour lighting, emilia_rezero, rezero emilia, emilia \\(re:zero\\), silver-white very long hair, straight bangs, crown braid, symmetrical violet eyes with cyan-blue inner pupil ring, pointed elf ears, white rose hair ornament, x hair ornament, purple hair ribbon, detached white high collar, green diamond crystal pendant at throat, bare shoulders, white sweetheart bustier cups with purple frilled trim, white corset waist panel with six vertical purple dash markings, three-tiered white petal-scalloped peplum overskirt with lavender trim, white box-pleated miniskirt with thin purple hem stripe, plain white split dress coattails with thin purple hem trim, detached wide white juliet bell sleeves with pointed purple cuffs and yellow emblem, zettai ryouiki, white thighhigh stockings with purple V-cuffs, white high-heel ankle boots with purple V-cuffs, delicate clean lineart, layered anime cel shading, luminous natural lighting",
+      "clip": [
+        "10",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "Pass 1: Canonical outfit + scene conditioning"
+    }
+  },
+  "61": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "masterpiece, best quality, absurdres, anime key visual, 1girl, solo, full body, medium-long shot, standing, head to toe, boots visible, slender, slim figure, outdoors, standing on a sunlit stone garden path, blooming white roses, stone archway, blue sky, soft golden hour lighting, emilia_rezero, rezero emilia, emilia \\(re:zero\\), silver-white very long hair, straight bangs, crown braid, symmetrical violet eyes with cyan-blue inner pupil ring, pointed elf ears, white rose hair ornament, x hair ornament, purple hair ribbon, detached white high collar, green diamond crystal pendant at throat, bare shoulders, white sweetheart bustier cups with purple frilled trim, white corset waist panel with six vertical purple dash markings, three-tiered white petal-scalloped peplum overskirt with lavender trim, white box-pleated miniskirt with thin purple hem stripe, plain white split dress coattails with thin purple hem trim, detached wide white juliet bell sleeves with pointed purple cuffs and yellow emblem, zettai ryouiki, white thighhigh stockings with purple V-cuffs, white high-heel ankle boots with purple V-cuffs, delicate clean lineart, layered anime cel shading, luminous natural lighting",
+      "clip": [
+        "4",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "Pass 2: Painterly lighting & detail conditioning"
+    }
+  },
+  "7": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "worst quality, low quality, lowres, unfinished, sketch, blurry, overexposed, neon greens, oversaturated, text, watermark, signature, copyright, logo, artist name, english text, border, purple border, white border, framed, sitting, kneeling, lying, on back, flat lighting, simple background, white background, glowing outline, bad anatomy, bad proportions, short legs, thick thighs, stocky, chubby, warped legs, extra legs, third leg, extra limbs, fused legs, barefoot, stocking feet, asymmetrical boots, mismatched footwear, cropped feet, feet out of frame, cropped head, bad hands, malformed hands, fused fingers, extra fingers, missing fingers, hood, hooded cloak, white cloak, bodysuit, solid purple corset, floor-length gown, wedding dress, emblem on skirt, emblem on coattails, four purple tails, round gold button, double brooch, multiple girls, background character, crowd, asymmetrical eyes, crossed eyes, red eyes, solid blue eyes, pink eyes, heterochromia, photo, realistic, 3d, nsfw",
+      "clip": [
+        "4",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "Anatomy, footwear, cloak & overexposure guardrails"
+    }
+  },
+  "40": {
+    "class_type": "IPAdapterModelLoader",
+    "inputs": {
+      "ipadapter_file": "ip-adapter-plus-face_sdxl_vit-h.safetensors"
+    },
+    "_meta": {
+      "title": "IPAdapter Plus Face SDXL"
+    }
+  },
+  "41": {
+    "class_type": "CLIPVisionLoader",
+    "inputs": {
+      "clip_name": "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
+    },
+    "_meta": {
+      "title": "CLIP Vision ViT-H"
+    }
+  },
+  "42": {
+    "class_type": "IPAdapterAdvanced",
+    "inputs": {
+      "model": [
+        "10",
+        0
+      ],
+      "ipadapter": [
+        "40",
+        0
+      ],
+      "image": [
+        "101",
+        0
+      ],
+      "weight": 0.18,
+      "weight_type": "ease in-out",
+      "combine_embeds": "average",
+      "start_at": 0.15,
+      "end_at": 0.5,
+      "embeds_scaling": "V only",
+      "clip_vision": [
+        "41",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Gentle V-only ease in-out face anchor"
     }
   },
   "5": {
@@ -16,40 +150,166 @@
       "batch_size": 1
     },
     "_meta": {
-      "title": "画布832×1216 · batch=1"
+      "title": "SDXL Native 832x1216 Proportion Canvas"
     }
   },
-  "6": {
-    "class_type": "CLIPTextEncode",
+  "90": {
+    "class_type": "VAELoader",
     "inputs": {
-      "text": "1girl, emilia \\(re:zero\\), re:zero kara hajimeru isekai seikatsu, safe, solo, silver hair, purple eyes, braid, hair flower, white flower, x hair ornament, purple ribbon, white dress, detached sleeves, wide sleeves, green gem, purple trim, looking at viewer, gentle smile, cowboy shot, standing, wind, outdoors, flower garden, white flowers, stone balustrade, soft daylight, pale blue sky, delicate lineart, soft colors, anime coloring, masterpiece, high score, great score, absurdres",
-      "clip": [
-        "4",
-        1
+      "vae_name": "sdxl-vae-fp16-fix.safetensors"
+    },
+    "_meta": {
+      "title": "External VAE (sdxl-vae-fp16-fix.safetensors)"
+    }
+  },
+  "101": {
+    "class_type": "PrepImageForClipVision",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "interpolation": "LANCZOS",
+      "crop_position": "top",
+      "sharpening": 0.0
+    },
+    "_meta": {
+      "title": "Top-crop face reference to preserve crown braid and rose"
+    }
+  },
+  "2": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "emilia_official_skirt_and_bodice.png"
+    },
+    "_meta": {
+      "title": "Official Emilia bodice, 3-tier scalloped peplum & pleated skirt sheet"
+    }
+  },
+  "103": {
+    "class_type": "PrepImageForClipVision",
+    "inputs": {
+      "image": [
+        "2",
+        0
+      ],
+      "interpolation": "LANCZOS",
+      "crop_position": "center",
+      "sharpening": 0.1
+    },
+    "_meta": {
+      "title": "Prepare official skirt reference for CLIP Vision"
+    }
+  },
+  "200": {
+    "class_type": "SolidMask",
+    "inputs": {
+      "value": 0.0,
+      "width": 832,
+      "height": 1216
+    }
+  },
+  "201": {
+    "class_type": "SolidMask",
+    "inputs": {
+      "value": 1.0,
+      "width": 349,
+      "height": 413
+    }
+  },
+  "202": {
+    "class_type": "MaskComposite",
+    "inputs": {
+      "destination": [
+        "200",
+        0
+      ],
+      "source": [
+        "203",
+        0
+      ],
+      "x": 241,
+      "y": 304,
+      "operation": "add"
+    }
+  },
+  "203": {
+    "class_type": "FeatherMask",
+    "inputs": {
+      "mask": [
+        "201",
+        0
+      ],
+      "left": 96,
+      "top": 96,
+      "right": 96,
+      "bottom": 96
+    },
+    "_meta": {
+      "title": "Spatial torso/skirt attention mask (protects background lighting)"
+    }
+  },
+  "43": {
+    "class_type": "IPAdapterModelLoader",
+    "inputs": {
+      "ipadapter_file": "ip-adapter-plus_sdxl_vit-h.safetensors"
+    },
+    "_meta": {
+      "title": "General SDXL IPAdapter Plus (Outfit & Skirt Geometry)"
+    }
+  },
+  "44": {
+    "class_type": "IPAdapterAdvanced",
+    "inputs": {
+      "model": [
+        "42",
+        0
+      ],
+      "ipadapter": [
+        "43",
+        0
+      ],
+      "image": [
+        "103",
+        0
+      ],
+      "weight": 0.35,
+      "weight_type": "ease in-out",
+      "combine_embeds": "norm average",
+      "start_at": 0.1,
+      "end_at": 0.5,
+      "embeds_scaling": "V only",
+      "attn_mask": [
+        "202",
+        0
+      ],
+      "clip_vision": [
+        "41",
+        0
       ]
     },
     "_meta": {
-      "title": "角色名 + 作品名 + 场景 + 质量标签"
+      "title": "Spatial-masked official skirt & bodice conditioning"
     }
   },
-  "7": {
-    "class_type": "CLIPTextEncode",
+  "46": {
+    "class_type": "RescaleCFG",
     "inputs": {
-      "text": "lowres, bad anatomy, bad hands, text, error, missing finger, extra digits, fewer digits, worst quality, low quality, low score, bad score, average score, signature, watermark, username, blurry, photo, realistic, 3d, multiple girls, extra arms, extra legs, nsfw, neon colors, oversaturated, thick outline",
-      "clip": [
-        "4",
-        1
-      ]
+      "model": [
+        "44",
+        0
+      ],
+      "multiplier": 0.75
     },
     "_meta": {
-      "title": "负面 · 画质和人体错误"
+      "title": "RescaleCFG (prevents highlight blowout & neon saturation)"
     }
   },
   "3": {
     "class_type": "KSampler",
     "inputs": {
       "model": [
-        "4",
+        "46",
         0
       ],
       "positive": [
@@ -64,18 +324,18 @@
         "5",
         0
       ],
-      "seed": 20260913,
+      "seed": 20261027,
       "steps": 28,
       "cfg": 4.5,
-      "sampler_name": "euler_ancestral",
-      "scheduler": "normal",
+      "sampler_name": "dpmpp_2m_sde",
+      "scheduler": "beta",
       "denoise": 1.0
     },
     "_meta": {
-      "title": "固定种子 · Euler a · 28步 · CFG4.5"
+      "title": "Pass 1: 832x1216 Global Anatomy & Official Skirt Render"
     }
   },
-  "8": {
+  "50": {
     "class_type": "VAEDecodeTiled",
     "inputs": {
       "samples": [
@@ -83,8 +343,8 @@
         0
       ],
       "vae": [
-        "4",
-        2
+        "90",
+        0
       ],
       "tile_size": 512,
       "overlap": 64,
@@ -92,7 +352,106 @@
       "temporal_overlap": 8
     },
     "_meta": {
-      "title": "FP32 VAE分块解码 · 512/64"
+      "title": "Tiled Decode 832x1216"
+    }
+  },
+  "51": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": [
+        "50",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "width": 1152,
+      "height": 1728,
+      "crop": "center"
+    },
+    "_meta": {
+      "title": "Lanczos Pixel Upscale to 1152x1728 (aspect-preserving center crop)"
+    }
+  },
+  "52": {
+    "class_type": "VAEEncodeTiled",
+    "inputs": {
+      "pixels": [
+        "51",
+        0
+      ],
+      "vae": [
+        "90",
+        0
+      ],
+      "tile_size": 512,
+      "overlap": 64,
+      "temporal_size": 64,
+      "temporal_overlap": 8
+    },
+    "_meta": {
+      "title": "Tiled Encode 1152x1728"
+    }
+  },
+  "55": {
+    "class_type": "RescaleCFG",
+    "inputs": {
+      "model": [
+        "4",
+        0
+      ],
+      "multiplier": 0.75
+    },
+    "_meta": {
+      "title": "Pass 2 RescaleCFG for luminous painterly lighting"
+    }
+  },
+  "53": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "55",
+        0
+      ],
+      "positive": [
+        "61",
+        0
+      ],
+      "negative": [
+        "7",
+        0
+      ],
+      "latent_image": [
+        "52",
+        0
+      ],
+      "seed": 20261028,
+      "steps": 18,
+      "cfg": 4.5,
+      "sampler_name": "dpmpp_2m",
+      "scheduler": "beta",
+      "denoise": 0.4
+    },
+    "_meta": {
+      "title": "Pass 2: Full-Canvas 1152x1728 Painterly Lighting & Skirt Hires.fix"
+    }
+  },
+  "8": {
+    "class_type": "VAEDecodeTiled",
+    "inputs": {
+      "samples": [
+        "53",
+        0
+      ],
+      "vae": [
+        "90",
+        0
+      ],
+      "tile_size": 512,
+      "overlap": 64,
+      "temporal_size": 64,
+      "temporal_overlap": 8
+    },
+    "_meta": {
+      "title": "Tiled Decode 1152x1728"
     }
   },
   "9": {
@@ -102,10 +461,10 @@
         "8",
         0
       ],
-      "filename_prefix": "emilia/03_native"
+      "filename_prefix": "emilia/default/01_base"
     },
     "_meta": {
-      "title": "保存原生图 · 先确认脸和手"
+      "title": "Save 1152x1728 Multi-Scale Base"
     }
   }
 }

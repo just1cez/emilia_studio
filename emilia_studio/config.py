@@ -13,15 +13,10 @@ from pathlib import Path
 from typing import Any
 
 # Canonical Emilia identity and prompt constants
-EMILIA_CANONICAL: str = (
-    r"1girl, emilia \(re:zero\), re:zero kara hajimeru isekai seikatsu, general, solo, "
-    "silver hair, purple eyes, braid, hair flower, x hair ornament, "
-    "white dress, detached sleeves, green gem"
-)
 EMILIA_REFERENCE: str = "https://re-zero-anime.jp/tv/character/"
 EMILIA_ALIASES: tuple[str, ...] = ("爱蜜莉雅", "艾米莉娅", "エミリア", "emilia")
 
-# Illustrious-XL v0.1 trained quality/year tags (model card and arXiv:2409.19946); not Animagine's score tags.
+# Illustrious-XL / Danbooru trained quality/year tags (arXiv:2409.19946)
 QUALITY_TAGS: str = "masterpiece, best quality, absurdres, newest"
 STYLE_HINTS: dict[str, str] = {
     "anime": "Japanese anime key visual, clean expressive line art, soft cel shading, polished 2D animation finish",
@@ -29,54 +24,8 @@ STYLE_HINTS: dict[str, str] = {
     "cinematic": "cinematic character artwork, dramatic composition, atmospheric lighting, detailed rendering",
 }
 
-# High-res quality production default prompts (1152x1728 -> 2304x3456)
-DEFAULT_HIGHRES_POSITIVE_PROMPT: str = (
-    r"masterpiece, best quality, anime illustration, emilia \(re:zero\), 1girl, solo, "
-    "silver-white long hair, crown braid, straight bangs, matching violet eyes, "
-    "pointed elf ears, white flower hair ornament, x-shaped hair clip, purple ribbons, "
-    "white and lavender dress with purple trim, green gemstone brooch, detached bell sleeves, "
-    "white knee-high boots, full body, both boots fully visible, standing on a garden path, "
-    "hands relaxed, gentle smile, looking at viewer, balanced anatomy, flower garden, "
-    "blooming flowers, leafy trees, stone archway, blue sky, warm soft sunlight, "
-    "coherent painted background, layered cel shading, delicate clean lineart, subtle fabric folds"
-)
-
-DEFAULT_HIGHRES_NEGATIVE_PROMPT: str = (
-    "worst quality, low quality, unfinished, monochrome, sketch, lineart background, "
-    "wireframe, scribbles, messy background, overexposed, flat lighting, blurry, "
-    "bad anatomy, bad hands, fused fingers, extra fingers, missing fingers, extra limbs, "
-    "fused legs, barefoot, deformed feet, cropped feet, cropped head, multiple girls, "
-    "heterochromia, blue eyes, red eyes, pink eyes, text, watermark, signature, photo, realistic, 3d, nsfw"
-)
-
-# High-res finish FaceDetailer prompts
-DEFAULT_FACE_DETAILER_POSITIVE_PROMPT: str = (
-    r"emilia \(re:zero\), anime face, matching violet irises, symmetrical eyes, "
-    "natural eye highlights, gentle smile, silver-white hair, straight bangs, "
-    "crown braid, white flower ornament, x-shaped hair clip, pointed elf ears, "
-    "delicate clean lineart, layered cel shading, preserve original expression and identity"
-)
-
-DEFAULT_FACE_DETAILER_NEGATIVE_PROMPT: str = (
-    "blurry face, soft eyes, asymmetrical eyes, crossed eyes, red eyes, blue eyes, "
-    "pink eyes, heterochromia, malformed pupils, extra eyes, missing eyes, distorted face, "
-    "deformed mouth, old face, realistic, photo, 3d, over-smoothed plastic face, text, watermark"
-)
-
-# High-res finish HandDetailer prompts
-DEFAULT_HAND_DETAILER_POSITIVE_PROMPT: str = (
-    "anime hands, natural relaxed fingers, five fingers on each hand, correct finger joints "
-    "and wrists, pale skin, preserve the original pose and sleeve boundaries, "
-    "delicate clean lineart, soft cel shading"
-)
-
-DEFAULT_HAND_DETAILER_NEGATIVE_PROMPT: str = (
-    "malformed hand, extra fingers, missing fingers, fused fingers, twisted wrist, "
-    "duplicated hand, extra arm, deformed sleeve, blurry, realistic, photo, text, watermark"
-)
-
-# Ultra Multi-Scale Hires.fix (832x1216 -> 1152x1728 -> 2304x3456) canonical identity, official skirt geometry & lighting lock
-ULTRA_EMILIA_OUTFIT_CANONICAL: str = (
+# Multi-Scale Hires.fix (832x1216 -> 1152x1728 -> 2304x3456) canonical identity, official skirt geometry & lighting lock
+EMILIA_OUTFIT_CANONICAL: str = (
     r"emilia_rezero, rezero emilia, emilia \(re:zero\), "
     "silver-white very long hair, straight bangs, crown braid, "
     "symmetrical violet eyes with cyan-blue inner pupil ring, pointed elf ears, "
@@ -92,7 +41,7 @@ ULTRA_EMILIA_OUTFIT_CANONICAL: str = (
     "white high-heel ankle boots with purple V-cuffs"
 )
 
-ULTRA_FRAMING_LEADS: dict[str, str] = {
+FRAMING_LEADS: dict[str, str] = {
     "full_body": (
         "full body, medium-long shot, standing, head to toe, boots visible"
     ),
@@ -104,16 +53,16 @@ ULTRA_FRAMING_LEADS: dict[str, str] = {
     ),
 }
 
-DEFAULT_ULTRA_POSITIVE_PROMPT: str = (
+DEFAULT_POSITIVE_PROMPT: str = (
     "masterpiece, best quality, absurdres, anime key visual, 1girl, solo, "
-    f"{ULTRA_FRAMING_LEADS['full_body']}, slender, slim figure, "
+    f"{FRAMING_LEADS['full_body']}, slender, slim figure, "
     "outdoors, standing on a sunlit stone garden path, blooming white roses, stone archway, blue sky, "
     "soft golden hour lighting, "
-    f"{ULTRA_EMILIA_OUTFIT_CANONICAL}, "
+    f"{EMILIA_OUTFIT_CANONICAL}, "
     "delicate clean lineart, layered anime cel shading, luminous natural lighting"
 )
 
-DEFAULT_ULTRA_NEGATIVE_PROMPT: str = (
+DEFAULT_NEGATIVE_PROMPT: str = (
     "worst quality, low quality, lowres, unfinished, sketch, blurry, overexposed, neon greens, oversaturated, "
     "text, watermark, signature, copyright, logo, artist name, english text, "
     "border, purple border, white border, framed, sitting, kneeling, lying, on back, "
@@ -128,7 +77,7 @@ DEFAULT_ULTRA_NEGATIVE_PROMPT: str = (
     "red eyes, solid blue eyes, pink eyes, heterochromia, photo, realistic, 3d, nsfw"
 )
 
-# Opposite-posture bans in DEFAULT_ULTRA_NEGATIVE_PROMPT. Kept only when the prompt asks for a
+# Opposite-posture bans in DEFAULT_NEGATIVE_PROMPT. Kept only when the prompt asks for a
 # standing/walking figure, so a scene that wants her seated or reclining is never negated.
 _POSTURE_NEGATIVES = frozenset({"sitting", "kneeling", "lying", "on back"})
 _UPRIGHT_CUES = ("standing", "walking")
@@ -152,7 +101,7 @@ def drop_unrequested_posture_negatives(negative: str, scene_and_pose_tags: str |
     return ", ".join(t.strip() for t in negative.split(",") if t.strip() and t.strip().casefold() not in _POSTURE_NEGATIVES)
 
 
-DEFAULT_ULTRA_FACE_POSITIVE_PROMPT: str = (
+DEFAULT_FACE_POSITIVE_PROMPT: str = (
     r"masterpiece, best quality, rezero emilia, emilia \(re:zero\), anime face, "
     "symmetrical violet eyes, clear glossy purple outer irises with luminous cyan-blue inner ring around soft vertical oval pupils, "
     "bright white eye highlights, delicate eyelashes, subtle nose and lip shading, "
@@ -161,26 +110,26 @@ DEFAULT_ULTRA_FACE_POSITIVE_PROMPT: str = (
     "clean delicate lineart, layered anime cel shading"
 )
 
-DEFAULT_ULTRA_FACE_NEGATIVE_PROMPT: str = (
+DEFAULT_FACE_NEGATIVE_PROMPT: str = (
     "worst quality, low quality, blurry face, "
     "spiral eyes, target eyes, multiple pupils, asymmetrical eyes, crossed eyes, "
     "red eyes, solid blue eyes, pink eyes, heterochromia, dot mouth, flat shading, "
     "distorted face, deformed mouth, realistic, photo, 3d, text, watermark, signature, copyright"
 )
 
-DEFAULT_ULTRA_HAND_POSITIVE_PROMPT: str = (
+DEFAULT_HAND_POSITIVE_PROMPT: str = (
     "masterpiece, best quality, anime hands, five slender fingers, "
     "clear finger separation, natural knuckles and fingernails, correct wrist anatomy, "
     "pale fair skin, white and purple sleeve cuff, clean delicate lineart, layered anime cel shading"
 )
 
-DEFAULT_ULTRA_HAND_NEGATIVE_PROMPT: str = (
+DEFAULT_HAND_NEGATIVE_PROMPT: str = (
     "worst quality, low quality, malformed hand, extra fingers, missing fingers, "
     "fused fingers, six fingers, four fingers, mutated hands, twisted wrist, "
     "duplicated hand, extra arm, blurry, realistic, photo, text, watermark"
 )
 
-DEFAULT_ULTRA_BROOCH_POSITIVE_PROMPT: str = (
+DEFAULT_BROOCH_POSITIVE_PROMPT: str = (
     r"masterpiece, best quality, emilia_rezero, rezero emilia, emilia \(re:zero\), "
     "detached white high collar with scalloped purple trim and small gold throat clasp, "
     "faceted glowing green emerald diamond crystal pendant suspended at center of chest, "
@@ -189,7 +138,7 @@ DEFAULT_ULTRA_BROOCH_POSITIVE_PROMPT: str = (
     "crisp symmetrical jewelry facets, clean delicate anime lineart, luminous cel shading"
 )
 
-DEFAULT_ULTRA_BROOCH_NEGATIVE_PROMPT: str = (
+DEFAULT_BROOCH_NEGATIVE_PROMPT: str = (
     "worst quality, low quality, blurry brooch, asymmetrical crystal, red gem, blue gem, purple gem, "
     "round gold button, double brooch, missing pendant, deformed collar, smudged lineart, realistic, photo, text, watermark"
 )
@@ -198,7 +147,7 @@ DEFAULT_ULTRA_BROOCH_NEGATIVE_PROMPT: str = (
 EMILIA_OUTFIT_MODES: dict[str, dict[str, Any]] = {
     "royal": {
         "title": "王选标准白紫礼服 (Canonical Royal Selection Dress)",
-        "positive": ULTRA_EMILIA_OUTFIT_CANONICAL,
+        "positive": EMILIA_OUTFIT_CANONICAL,
         "negative_remove": (),
         "negative_add": (
             "hood, hooded cloak, white cloak, fur hood, cape hood, purple bodysuit, bodysuit, "
@@ -261,7 +210,7 @@ EMILIA_OUTFIT_MODES: dict[str, dict[str, Any]] = {
     "sanctuary": {
         "title": "圣域冬日主题创作服装（非官设复刻） / Winter interpretation",
         "positive": (
-            f"{ULTRA_EMILIA_OUTFIT_CANONICAL}, "
+            f"{EMILIA_OUTFIT_CANONICAL}, "
             "translucent frost-trimmed white winter mantle draped over elbows, "
             "glowing emerald spirit crystal, subtle frost filigree on dress hem"
         ),
@@ -360,129 +309,6 @@ EMILIA_ANGLE_SPECS: dict[str, dict[str, Any]] = {
         "secondary_ref": "official_face_center_clean.png",
     },
 }
-
-# Eye repair fallback prompts
-DEFAULT_EYE_REPAIR_BASE_POSITIVE_PROMPT: str = (
-    r"1girl, solo, rezero emilia, emilia \(re:zero\), silver-white hair, straight bangs, "
-    "crown braid, violet eyes, pointed elf ears, white flower hair ornament, "
-    "four-petal x-shaped hair clip, purple ribbon, white and lavender dress, white cape, "
-    "detached sleeves, purple trim, green gemstone brooch, gentle smile, anime key visual, "
-    "full body, standing, both arms visible, hands visible, centered composition, "
-    "flower garden, soft daylight, clean anime lineart, refined cel shading, masterpiece, best quality"
-)
-
-DEFAULT_EYE_REPAIR_BASE_NEGATIVE_PROMPT: str = (
-    "worst quality, low quality, lowres, blurry, out of focus, bad anatomy, bad hands, "
-    "malformed hands, fused fingers, extra fingers, missing fingers, extra arms, extra legs, "
-    "extra limbs, multiple girls, asymmetrical eyes, crossed eyes, red eyes, blue eyes, "
-    "heterochromia, deformed face, deformed eyes, distorted pupils, text, watermark, "
-    "signature, logo, photo, realistic, 3d, chibi, child, mature woman, nsfw, nude"
-)
-
-DEFAULT_EYE_REPAIR_POSITIVE_PROMPT: str = (
-    "anime face, Emilia Re:Zero, ((both eyes same violet color:1.4)), ((violet eyes:1.5)), "
-    "symmetrical anime eyes, identical iris color, clear round irises, natural highlights, "
-    "straight bangs, crown braid, white flower hair ornament, x-shaped hair clip, "
-    "pointed elf ears, gentle warm smile, clean lineart, preserve silver-white hair and identity"
-)
-
-DEFAULT_EYE_REPAIR_NEGATIVE_PROMPT: str = (
-    "blue eyes, pink eyes, red eyes, mismatched eyes, heterochromia, asymmetrical eyes, "
-    "crossed eyes, malformed pupils, extra eyes, missing eyes, distorted face, deformed mouth, "
-    "blurry face, realistic, photo, 3d, plastic face, text, watermark"
-)
-
-# Lightweight LoRA native prompts (832x1216)
-DEFAULT_LORA_NATIVE_POSITIVE_PROMPT: str = (
-    r"1girl, solo, rezero emilia, emilia \(re:zero\), re:zero kara hajimeru isekai seikatsu, "
-    "anime key visual, official character design, silver-white hair, long hair, straight bangs, "
-    "crown braid, violet eyes, pointed elf ears, white flower hair ornament, "
-    "four-petal x-shaped hair clip, purple ribbon, white and lavender dress, white cape, "
-    "detached sleeves, purple trim, green gemstone brooch, gentle smile, looking at viewer, "
-    "full body, standing, both arms visible, hands visible, relaxed natural pose, "
-    "balanced proportions, centered composition, flower garden, stone balustrade, "
-    "soft daylight, pale blue sky, clean anime lineart, refined cel shading, soft colors, "
-    "masterpiece, best quality"
-)
-
-DEFAULT_LORA_NATIVE_NEGATIVE_PROMPT: str = (
-    "worst quality, low quality, lowres, blurry, out of focus, bad anatomy, bad hands, "
-    "malformed hands, fused fingers, extra fingers, missing fingers, extra arms, extra legs, "
-    "extra limbs, disconnected limbs, duplicated body, multiple girls, cropped head, "
-    "cropped feet, cut off, close-up, text, watermark, signature, logo, jpeg artifacts, "
-    "photo, realistic, 3d, chibi, child, mature woman, nsfw, nude, overly sexualized, "
-    "giant breasts, asymmetrical eyes, crossed eyes, red eyes, blue eyes, heterochromia, "
-    "deformed clothing, tangled hair"
-)
-
-# Safe LoRA 832x1216 baseline prompts
-DEFAULT_LORA_SAFE_POSITIVE_PROMPT: str = (
-    r"1girl, solo, rezero emilia, emilia \(re:zero\), re:zero kara hajimeru isekai seikatsu, "
-    "anime key visual, official character design, silver-white hair, long hair, straight bangs, "
-    "crown braid, violet eyes, pointed elf ears, white flower hair ornament, "
-    "four-petal x-shaped hair clip, purple ribbon, white and lavender dress, white cape, "
-    "detached sleeves, purple trim, green gemstone brooch, gentle smile, looking at viewer, "
-    "full body, character focus, medium-long shot, subject fills the frame, feet visible, "
-    "arms relaxed at sides, hands visible, simple standing pose, balanced body proportions, "
-    "centered composition, flower garden, stone archway, soft daylight, pale blue sky, "
-    "clean anime lineart, refined cel shading, soft colors, masterpiece, best quality"
-)
-
-DEFAULT_LORA_SAFE_NEGATIVE_PROMPT: str = (
-    "worst quality, low quality, lowres, blurry, out of focus, bad anatomy, bad hands, "
-    "malformed hands, fused fingers, extra fingers, missing fingers, extra arms, extra legs, "
-    "extra limbs, disconnected limbs, duplicated body, multiple girls, tiny subject, "
-    "distant view, cropped head, cropped feet, cut off, extreme perspective, complex hand pose, "
-    "holding object, text, watermark, signature, logo, jpeg artifacts, photo, realistic, "
-    "3d, chibi, child, mature woman, nsfw, nude, overly sexualized, giant breasts, "
-    "asymmetrical eyes, crossed eyes, red eyes, blue eyes, heterochromia, deformed clothing, tangled hair"
-)
-
-# LoRA production (832x1216 -> 1664x2432 single-graph) prompts
-DEFAULT_LORA_PRODUCTION_POSITIVE_PROMPT: str = (
-    r"1girl, solo, rezero emilia, emilia \(re:zero\), re:zero kara hajimeru isekai seikatsu, "
-    "anime key visual, official character design, silver-white hair, long hair, straight bangs, "
-    "crown braid, same violet eye color, violet eyes, matching violet irises, pointed elf ears, "
-    "white flower hair ornament, four-petal x-shaped hair clip, purple ribbon, "
-    "white and lavender dress, white cape, detached sleeves, purple trim, green gemstone brooch, "
-    "gentle smile, looking at viewer, full body, medium-long shot, subject fills the frame, "
-    "standing, both arms visible, one hand gently raised holding a snowflake, "
-    "other hand resting near chest, visible hands, relaxed simple pose, balanced proportions, "
-    "centered composition, snowy flower garden, stone balustrade, soft winter daylight, "
-    "pale blue sky, clean anime lineart, refined cel shading, soft colors, masterpiece, best quality"
-)
-
-DEFAULT_LORA_PRODUCTION_NEGATIVE_PROMPT: str = (
-    "worst quality, low quality, lowres, blurry, out of focus, bad anatomy, bad hands, "
-    "malformed hands, fused fingers, extra fingers, missing fingers, extra arms, extra legs, "
-    "extra limbs, disconnected limbs, duplicated body, multiple girls, tiny subject, "
-    "distant view, cropped head, cropped feet, cut off, complex hand gesture, "
-    "holding multiple objects, text, watermark, signature, logo, jpeg artifacts, photo, "
-    "realistic, 3d, chibi, child, mature woman, nsfw, nude, overly sexualized, "
-    "asymmetrical eyes, crossed eyes, red eyes, blue eyes, pink eyes, mismatched eyes, "
-    "heterochromia, one blue eye, one pink eye, deformed clothing, tangled hair"
-)
-
-DEFAULT_LORA_PRODUCTION_FACE_POSITIVE_PROMPT: str = (
-    "anime face, Emilia Re:Zero, symmetrical violet anime eyes, clear round irises, "
-    "natural eye highlights, straight bangs, crown braid, white flower hair ornament, "
-    "x-shaped hair clip, pointed elf ears, gentle warm smile, clean delicate lineart, "
-    "refined anime cel shading, preserve silver-white hair and identity"
-)
-
-DEFAULT_LORA_PRODUCTION_HAND_POSITIVE_PROMPT: str = (
-    "anime hand, natural open palm, five correctly separated fingers, clean finger joints, "
-    "correct wrist, delicate pale hand, holding one snowflake, preserve sleeve and pose, "
-    "clean anime lineart"
-)
-
-# Short aliases for convenience
-DEFAULT_BASE_POSITIVE_PROMPT: str = DEFAULT_HIGHRES_POSITIVE_PROMPT
-DEFAULT_BASE_NEGATIVE_PROMPT: str = DEFAULT_HIGHRES_NEGATIVE_PROMPT
-DEFAULT_FACE_POSITIVE_PROMPT: str = DEFAULT_FACE_DETAILER_POSITIVE_PROMPT
-DEFAULT_FACE_NEGATIVE_PROMPT: str = DEFAULT_FACE_DETAILER_NEGATIVE_PROMPT
-DEFAULT_HAND_POSITIVE_PROMPT: str = DEFAULT_HAND_DETAILER_POSITIVE_PROMPT
-DEFAULT_HAND_NEGATIVE_PROMPT: str = DEFAULT_HAND_DETAILER_NEGATIVE_PROMPT
 
 # Built-in curated scene & lighting presets for one-command CLI invocation
 BUILTIN_SCENE_PRESETS: dict[str, dict[str, Any]] = {
@@ -698,43 +524,26 @@ class StudioConfig:
     stall_timeout_s: float = field(
         default_factory=lambda: float(os.environ.get("EMILIA_STALL_TIMEOUT_S", "300"))
     )
-    # Ultra profile LoRA. An explicit name, never a fallback chain: the same
+    # Canonical outfit LoRA. Explicit name, never a fallback chain: the same
     # arguments must build the same graph on every machine.
-    ultra_lora_name: str = "Emilia_Rezero_Q-000005.safetensors"
+    lora_name: str = "Emilia_Rezero_Q-000005.safetensors"
 
     # Canonical constants exposed on the config instance
-    emilia_canonical: str = EMILIA_CANONICAL
     emilia_reference: str = EMILIA_REFERENCE
     emilia_aliases: tuple[str, ...] = EMILIA_ALIASES
     quality_tags: str = QUALITY_TAGS
     style_hints: dict[str, str] = field(default_factory=lambda: dict(STYLE_HINTS))
 
     # Default prompts exposed on the config instance
-    base_positive_prompt: str = DEFAULT_HIGHRES_POSITIVE_PROMPT
-    base_negative_prompt: str = DEFAULT_HIGHRES_NEGATIVE_PROMPT
-    face_positive_prompt: str = DEFAULT_FACE_DETAILER_POSITIVE_PROMPT
-    face_negative_prompt: str = DEFAULT_FACE_DETAILER_NEGATIVE_PROMPT
-    hand_positive_prompt: str = DEFAULT_HAND_DETAILER_POSITIVE_PROMPT
-    hand_negative_prompt: str = DEFAULT_HAND_DETAILER_NEGATIVE_PROMPT
-    eye_repair_base_positive_prompt: str = DEFAULT_EYE_REPAIR_BASE_POSITIVE_PROMPT
-    eye_repair_base_negative_prompt: str = DEFAULT_EYE_REPAIR_BASE_NEGATIVE_PROMPT
-    eye_repair_positive_prompt: str = DEFAULT_EYE_REPAIR_POSITIVE_PROMPT
-    eye_repair_negative_prompt: str = DEFAULT_EYE_REPAIR_NEGATIVE_PROMPT
-    lora_native_positive_prompt: str = DEFAULT_LORA_NATIVE_POSITIVE_PROMPT
-    lora_native_negative_prompt: str = DEFAULT_LORA_NATIVE_NEGATIVE_PROMPT
-    lora_safe_positive_prompt: str = DEFAULT_LORA_SAFE_POSITIVE_PROMPT
-    lora_safe_negative_prompt: str = DEFAULT_LORA_SAFE_NEGATIVE_PROMPT
-    lora_production_positive_prompt: str = DEFAULT_LORA_PRODUCTION_POSITIVE_PROMPT
-    lora_production_negative_prompt: str = DEFAULT_LORA_PRODUCTION_NEGATIVE_PROMPT
-    ultra_outfit_canonical: str = ULTRA_EMILIA_OUTFIT_CANONICAL
-    ultra_positive_prompt: str = DEFAULT_ULTRA_POSITIVE_PROMPT
-    ultra_negative_prompt: str = DEFAULT_ULTRA_NEGATIVE_PROMPT
-    ultra_face_positive_prompt: str = DEFAULT_ULTRA_FACE_POSITIVE_PROMPT
-    ultra_face_negative_prompt: str = DEFAULT_ULTRA_FACE_NEGATIVE_PROMPT
-    ultra_hand_positive_prompt: str = DEFAULT_ULTRA_HAND_POSITIVE_PROMPT
-    ultra_hand_negative_prompt: str = DEFAULT_ULTRA_HAND_NEGATIVE_PROMPT
-    ultra_brooch_positive_prompt: str = DEFAULT_ULTRA_BROOCH_POSITIVE_PROMPT
-    ultra_brooch_negative_prompt: str = DEFAULT_ULTRA_BROOCH_NEGATIVE_PROMPT
+    outfit_canonical: str = EMILIA_OUTFIT_CANONICAL
+    positive_prompt: str = DEFAULT_POSITIVE_PROMPT
+    negative_prompt: str = DEFAULT_NEGATIVE_PROMPT
+    face_positive_prompt: str = DEFAULT_FACE_POSITIVE_PROMPT
+    face_negative_prompt: str = DEFAULT_FACE_NEGATIVE_PROMPT
+    hand_positive_prompt: str = DEFAULT_HAND_POSITIVE_PROMPT
+    hand_negative_prompt: str = DEFAULT_HAND_NEGATIVE_PROMPT
+    brooch_positive_prompt: str = DEFAULT_BROOCH_POSITIVE_PROMPT
+    brooch_negative_prompt: str = DEFAULT_BROOCH_NEGATIVE_PROMPT
 
     def __post_init__(self) -> None:
         self.root_dir = Path(self.root_dir).expanduser().resolve()
@@ -783,6 +592,7 @@ class StudioConfig:
                 self.visual_workflows_dir = self.resources_dir / "workflows" / "visual"
         else:
             self.visual_workflows_dir = Path(self.visual_workflows_dir).expanduser()
+
         if self.conda_python is None:
             self.conda_python = _resolve_conda_python(self.root_dir)
         else:
@@ -809,6 +619,7 @@ class StudioConfig:
             if not math.isfinite(value):
                 raise ValueError(f"{name} must be a finite number of seconds")
             setattr(self, name, value)
+
     @property
     def comfy_base(self) -> str:
         """Base HTTP URL for standard ComfyUI service."""
@@ -816,7 +627,7 @@ class StudioConfig:
 
     @property
     def quality_base(self) -> str:
-        """Base HTTP URL for isolated quality renderer ComfyUI service."""
+        """Base HTTP URL for isolated renderer ComfyUI service."""
         return f"http://{self.comfy_host}:{self.quality_port}"
 
     @property
@@ -879,9 +690,9 @@ class StudioConfig:
             f"stage_timeout_s = {self.stage_timeout_s}",
             f"stall_timeout_s = {self.stall_timeout_s}",
         ])
-        default_lora = type(self).__dataclass_fields__["ultra_lora_name"].default
-        if self.ultra_lora_name != default_lora:
-            lines.extend(["[models]", f"ultra_lora_name = {json.dumps(self.ultra_lora_name, ensure_ascii=False)}", ""])
+        default_lora = type(self).__dataclass_fields__["lora_name"].default
+        if self.lora_name != default_lora:
+            lines.extend(["[models]", f"lora_name = {json.dumps(self.lora_name, ensure_ascii=False)}", ""])
         return "\n".join(lines)
 
     def save_user_config(self, target_path: str | Path | None = None) -> Path:
@@ -928,6 +739,9 @@ def load_config(config_path: str | Path | None = None, *, include_env: bool = Tr
         # Explicit missing or malformed configuration must not silently fall back.
         with cfg_file.open("rb") as stream:
             overrides = _flatten_toml(tomllib.load(stream))
+
+    if "ultra_lora_name" in overrides and "lora_name" not in overrides:
+        overrides["lora_name"] = overrides.pop("ultra_lora_name")
 
     kwargs: dict[str, Any] = {"config_source": str(cfg_file) if cfg_file else "auto-discovered"}
     path_fields = {

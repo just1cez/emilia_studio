@@ -1,4 +1,4 @@
-# Emilia Studio Portable Configuration Template (v2.1.0)
+# Emilia Studio Portable Configuration Template (v3.0.0)
 # Initialize via: `emilia config init --root-dir <workspace> --app-dir <workspace>/app --python <inference-python>`
 # Precedence: EMILIA_* environment variables > --config / EMILIA_CONFIG_TOML > user config (%APPDATA%/EmiliaStudio/config.toml or ~/.config/emilia-studio/config.toml; override dir via EMILIA_CONFIG_DIR) > source checkout config.toml.
 # Relative TOML paths resolve beside the selected TOML file, never against the caller's working directory.
@@ -33,5 +33,5 @@ stage_timeout_s = 900
 stall_timeout_s = 300
 
 [models]
-# Canonical outfit LoRA for the `ultra` profile (TOML-configured; never falls back to another file).
-# ultra_lora_name = "Emilia_Rezero_Q-000005.safetensors"
+# Canonical outfit LoRA (TOML-configured; never falls back to another file).
+# lora_name = "Emilia_Rezero_Q-000005.safetensors"

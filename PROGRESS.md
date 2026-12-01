@@ -4,31 +4,26 @@ Current system snapshot followed by the chronological engineering ledger. Earlie
 
 ---
 
-## Current System (v2.1.0)
+## Current System (v3.0.0 — Single-Profile Architecture)
 
 | Subsystem | Current state | Evidence |
 | :--- | :--- | :--- |
-| **Architecture** | `emilia_studio` controller (wheel / `emilia.exe`) + git-ignored `app/` ComfyUI at commit `0a33ed6c` with 3 pinned custom nodes and 4 tracked patches | `emilia doctor` (commit + patch state) |
-| **`quality` profile** (default of `render`) | Stage 1 `1152×1728`, 36 steps `dpmpp_2m_sde`/`karras`, CFG 5.5, `emilia-re-zero-re` 0.80, Plus Face 0.40 `linear` `K+V` 0–0.75 → Stage 2 FaceDetailer 640/896 d0.22, SAM hands 512/768 d0.24, RealESRGAN 4× → Lanczos 0.5× | Bit-exact seed `20261027` hashes below, Phases 5–18 |
-| **`ultra` profile** (default of `batch` / `idea`) | Pass 1 `832×1216`, 28 steps `dpmpp_2m_sde`/`beta`, CFG 4.5, `Emilia_Rezero_Q-000005` 0.25, top-cropped Plus Face 0.18 `ease in-out` `V only` 0.15–0.50, torso-masked Plus outfit IPA 0.35, `RescaleCFG 0.75` → Pass 2 `1152×1728` 18 steps `dpmpp_2m`/`beta` d0.40 base only → Stage 2 FaceDetailer 768/1024 crop 1.6 d0.28, SAM hands crop 2.0 512/1024 d0.40 soft mask (feather 8, +12 px) | Phases 19–20, 26 (precomputed IPAdapter KV, Chunk-1 prompts, `beta` scheduler) |
-| **Opt-in modes** | `--fast` (FP16 upscaler, FP16-fix VAE, 1-pass tiled VAE, fewer steps); `--preview` (official SDXL-Lightning 8-step UNet, text-only `832×1216`); `--pag`; ultra tuning flags | Phases 11, 16, 18 |
-| **CPU quality gate** | `face_yolov8n` + `hand_yolov8n` + `yolov8n-pose` on CPU; COCO-eye constrained iris hue (`[250°, 302°]`, 32° heterochromia, <8 px unmeasured); ultra full-body pose gate; advisory garment/corner metrics. Changes flow only under `--auto-gate` | Phases 6, 12, 17, 18 |
-| **Engine** | One Stage 1 process for every seed and retry → CPU gate → one Stage 2 process for eye repairs then finishing; receipts beside images; `stage_timeout_s=900`, `stall_timeout_s=300` | Phases 12, 16, 17, 18 |
-| **Compiler** | `qwen3.5:9b`, `num_gpu=0`, `keep_alive=0`, physical-core `num_thread`, memory + disk tag cache, 5 outfits, framing/IPA routing | Phases 11, 12, 16 |
-| **Ledger** | WAL SQLite `workflows/studio_ledger.sqlite3` indexing every `.run.json` under `output/emilia/` and the 10-seed benchmark rounds; in-place upsert, `ingest --refresh` | Phases 6, 13, 17 |
-| **Tests** | `tests/` (10 modules + `comfy_core/` 5 modules, GPU-free, CI on `windows-latest` and `ubuntu-24.04`); `app/tests-unit/comfy_test/` after `setup --sync` | Latest counts in the newest phase |
+| **Architecture** | `emilia_studio` controller (`v3.0.0`, wheel / `emilia.exe`) + git-ignored `app/` ComfyUI at commit `0a33ed6c` with 3 pinned custom nodes and 4 tracked patches | `emilia doctor` (commit + patch state) |
+| **Single canonical pipeline** (`render` / `batch` / `idea`) | Pass 1 `832×1216`, 28 steps `dpmpp_2m_sde`/`beta`, CFG 4.5, `Emilia_Rezero_Q-000005` 0.25, top-cropped Plus Face 0.18 `ease in-out` `V only` 0.15–0.50, torso-masked Plus outfit IPA 0.35, `RescaleCFG 0.75` → 1-pass `sdxl-vae-fp16-fix` tiled VAE + center-crop Lanczos → Pass 2 `1152×1728` 18 steps `dpmpp_2m`/`beta` d0.40 base only → Stage 2 FaceDetailer 768/1024 crop 1.6 d0.28, SAM hands crop 2.0 512/1024 d0.40 soft mask (feather 8, +12 px), FP16 `channels_last` RealESRGAN 4× → Lanczos 0.5× (`2304×3456`) | Phases 19–20, 26–27 (single-profile refactor + default FP16 VAE/upscaler) |
+| **Opt-in tuning** | `--pag`, `--guidance-interval [SIGMA]`, `--outfit`, `--angle`, `--puck`, `--magic`, `--steps`, `--checkpoint`, `--upscaler`, `--garment-region` | Phases 11, 24, 27 |
+| **CPU quality gate** | `face_yolov8n` + `hand_yolov8n` + `yolov8n-pose` on CPU; COCO-eye constrained iris hue (`[250°, 302°]`, 32° heterochromia, <8 px unmeasured); full-body upright pose gate; advisory garment/corner metrics. Changes flow only under `--auto-gate` | Phases 6, 12, 17, 18, 20 |
+| **Engine** | One Stage 1 process for every seed and retry → CPU gate → one Stage 2 process for eye repairs then finishing; receipts beside images; `stage_timeout_s=900`, `stall_timeout_s=300` | Phases 12, 16, 17, 18, 27 |
+| **Compiler** | `qwen3.5:9b`, `num_gpu=0`, `keep_alive=0`, physical-core `num_thread`, memory + disk tag cache, 5 outfits, framing/IPA routing | Phases 11, 12, 16, 26–27 |
+| **Ledger** | WAL SQLite `workflows/studio_ledger.sqlite3` indexing every `.run.json` under `output/emilia/` and historical benchmark rounds; in-place upsert, `ingest --refresh` | Phases 6, 13, 17 |
+| **Tests** | `tests/` (9 modules + `comfy_core/` 5 modules, GPU-free, CI on `windows-latest` and `ubuntu-24.04`); `app/tests-unit/comfy_test/` after `setup --sync` | Phase 27 (`238` + `185` passed) |
 
 ### Reference hashes (seed `20261027`, decoded-pixel SHA-256)
 
 | Run | Native | Final |
 | :--- | :--- | :--- |
-| `quality` | `3b58d9daf2770d0ad7e87b971912b854e1e7495f9e99a09f348af9bf258c9425` | `d7fe10c200535d8656ab633248ca7cc651ee6d2e60bd309c23c43fa1ce5af63e` |
-| `quality --fast` | — | `a97a5cbff467816b53049c710b88c1f25ce7ed58b49c0d5c342b572fd6db3f9d` |
-| `ultra --preset rose-garden` (Phase 26, current default) | `b6439da8013bb5ea8ef5ce9b70b320162576702a903167f6f299329e1075407b` | `04a4a0ae3b26e9a0c238db7c1d52a54de089e3c73e146be826e1b7f3475cd5ad` |
-| `ultra --preset rose-garden --fast --guidance-interval` (Phase 26) | `6bc541c9d561eaa0e28c7d393fe6e9a4f390e2c726c087d22541b8b70876d925` | `e76ecea7f9bd32aff6c514bbea08b96c3ad07392bd95a4269250e448b516f68d` |
-| `ultra --preset rose-garden` (Phase 20, center-crop bridge) | `2f598c58bf7e26e5b0f9f2133ec65dab898c18b622f129869dc910e68d28ca4b` | — (native gate-rejected by the pre-fix box choice; not finished) |
-| `ultra --preset rose-garden` (Phase 19) | `a86572d7b9285e56508c2dc20fb51b8c071a1287569ab82b9aa5564ec669260c` | `f95dd9ccb179c9c1ca7d95288439a733967074517498139ab11b97534c912766` |
-| `ultra --preview` | `65d82fc9ec2341d502a4a69f4859323149ed098cbed456917547fb7b04713cd4` | — |
+| **`v3.0` default (`emilia render --seed 20261027`, Phase 27)** | `3b83ca8e5b13678d0fe28952eee99fe96cb6a9983f27d7315d03d5e0d42245a1` | `367f0d23059d4a9ad075383898f9c6e845bf3ad0d257b12286eab3ab1524b4e1` |
+| *Historical* `ultra --preset rose-garden` (Phase 26, FP32 VAE/upscaler) | `b6439da8013bb5ea8ef5ce9b70b320162576702a903167f6f299329e1075407b` | `04a4a0ae3b26e9a0c238db7c1d52a54de089e3c73e146be826e1b7f3475cd5ad` |
+| *Historical* `quality` (Phases 5–26, removed in v3.0) | `3b58d9daf2770d0ad7e87b971912b854e1e7495f9e99a09f348af9bf258c9425` | `d7fe10c200535d8656ab633248ca7cc651ee6d2e60bd309c23c43fa1ce5af63e` |
 
 ---
 
@@ -511,3 +506,18 @@ No render path, default or hash changed. Modeled on AUTOMATIC1111 `launch_utils`
      - `ultra` `royal-portrait` (`20261105`, `03_finished_2x_00048_.run.json`): `152.3 s + 73.0 s`, `completed`, Native `cbf869d83a5d44e770af56c5e67f298c0cb2210dedb36e667ebeadced7a79254`, Final `2ac900ce16d1c9ae971d1ca385d530360d556b8c4638b4c107d7bd9695f8588e`.
      - `ultra` `rose-garden` `--fast --guidance-interval` (`20261027`, `03_finished_2x_00049_.run.json`): `96.0 s + 46.9 s` (`142.9 s` total), `completed`, Native `6bc541c9d561eaa0e28c7d393fe6e9a4f390e2c726c087d22541b8b70876d925`, Final `e76ecea7f9bd32aff6c514bbea08b96c3ad07392bd95a4269250e448b516f68d`.
    - **Checks**: `pytest tests/` (`294 passed`), `pytest app/tests-unit/comfy_test/` (`185 passed`), `emilia doctor` (all OK, 4 patches & 42 pins), `emilia workflows` (5/5 canonical parity), `emilia ledger ingest` (`202` ingested, `203` total runs).
+
+### Phase 27 (v3.0 Phase A): Single-Profile Simplification & Default FP16 VAE / Upscaler Promotion (2026-12-02)
+
+- **Architecture Simplification (`_version.py` `3.0.0`, `config.py`, `compiler.py`, `workflows.py`, `engine.py`, `cli.py`, `commands.py`, `render-emilia-quality.ps1`, `ollama_comfyui_bridge.py`, `patches/emilia_runtime_patches/__init__.py`)**:
+  - Collapsed the legacy `quality`/`ultra` split, `--preview` (`SDXL-Lightning` 8-step UNet + `EmiliaCheckpointConditioning`), `--resident-vram`, `--fast`, `--fp16-*`, and `--fast-tiled-vae` flags into a **single canonical multi-scale pipeline** (`build_native`, `build_finish`, `build_eye_repair`, all constructed declaratively in Python without JSON template mutation).
+  - Archived all 29 historical `.api.json` files under `workflows/api/archive/` and established 2 canonical parity-verified graphs: `workflows/api/emilia_native.api.json` and `workflows/api/emilia_finish.api.json` (both wiring `sdxl-vae-fp16-fix.safetensors` as node `"90"` by default).
+  - Cleaned `models_manifest.json` (`schema_version: "3.0"`): promoted `sdxl-vae-fp16-fix` to required models and removed `emilia-lora-legacy`, `sdxl-lightning-8step-unet`, `illustrious-xl-1.1`, and `4x-AnimeSharp` (~11.8 GiB of unreferenced weights).
+  - Promoted `RuntimeFlags(fp16_upscaler=True, fp16_vae=True, fast_tiled_vae=True)` to default across Stage 1 and Stage 2 (`--fp16-vae`, `EMILIA_FP16_UPSCALER=1`, `EMILIA_FAST_TILED_VAE=1`).
+- **Live 4-Scene GPU Verification (2026-12-02, CMP 40HX, `app/output/emilia/default/`)**:
+  - `baseline 20261027` (`03_finished_2x_00001_.run.json`, cold disk cache): `174.6s` native + `53.3s` finish (`228.0s` stage total, `290.9s` wall), `accept`, Native `3b83ca8e5b13678d0fe28952eee99fe96cb6a9983f27d7315d03d5e0d42245a1`, Final `367f0d23059d4a9ad075383898f9c6e845bf3ad0d257b12286eab3ab1524b4e1`.
+  - `rose-garden 20261029` (`--auto-gate`, `03_finished_2x_00002_.run.json`, warm): **`99.6s` native + `52.1s` finish (`151.7s` stage total, `201.2s` wall, `-99.0s` vs Phase 26 `250.7s`)**, 0 retries, `accept` (`heterochromia=0.64°`), Native `fea5c2e31544769e...`, Final `16c4b6147e50841b...`.
+  - `moonlit-balcony 20261104` (`--auto-gate`, `03_finished_2x_00003_.run.json`, warm): **`101.6s` native + `52.3s` finish (`154.0s` stage total, `208.1s` wall, `-109.0s` vs Phase 26 `263.0s`)**, 0 retries, `accept` (`heterochromia=2.99°`), Native `e69c58950f3fce2d...`, Final `564fa5af01d33d68...`.
+  - `royal-portrait 20261105` (`--auto-gate`, `03_finished_2x_00004_.run.json`): `372.5s` native + `95.7s` finish (transient machine contention on 4th consecutive full-load run), 0 retries, `accept`, Native `7173790564f40891...`, Final `10930febb185903c...`.
+  - Visual review of all 4 `2304×3456` finals confirmed zero VAE NaN/tiling seams and visual parity with Phase 26 while cutting warm stage time by ~100s per image.
+- **Verification**: `emilia setup --sync` (`ready: true`), `pytest tests/` (`238 passed, 1 warning`), `pytest app/tests-unit/comfy_test/` (`185 passed, 1 warning`), `emilia doctor` (all OK, 4 patches & 42 pins), `emilia workflows` (`2/2` canonical parity), `emilia ledger stats` (`207` total runs).

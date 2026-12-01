@@ -455,29 +455,6 @@ class EmiliaRelativeGarmentSEGS:
         )
         return ((h, w), [seg]), out_mask
 
-class EmiliaCheckpointConditioning:
-    """Read checkpoint CLIP/VAE without instantiating its unused diffusion model."""
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {"required": {"ckpt_name": (folder_paths.get_filename_list("checkpoints"),)}}
-
-    RETURN_TYPES = ("CLIP", "VAE")
-    FUNCTION = "load"
-    CATEGORY = "Emilia"
-
-    def load(self, ckpt_name):
-        path = folder_paths.get_full_path_or_raise("checkpoints", ckpt_name)
-        model, clip, vae, _ = comfy.sd.load_checkpoint_guess_config(
-            path, output_model=False, output_clip=True, output_vae=True,
-            embedding_directory=folder_paths.get_folder_paths("embeddings"),
-        )
-        if model is not None or clip is None or vae is None:
-            raise RuntimeError("Preview conditioning requires a checkpoint with CLIP and VAE components")
-        vae.throw_exception_if_invalid()
-        return clip, vae
-
-
 class EmiliaGuidanceInterval:
     """Run the conditional pass only (no CFG) once sigma <= sigma_low.
 
@@ -525,12 +502,10 @@ class EmiliaGuidanceInterval:
 
 NODE_CLASS_MAPPINGS: dict[str, Any] = {
     "EmiliaRelativeGarmentSEGS": EmiliaRelativeGarmentSEGS,
-    "EmiliaCheckpointConditioning": EmiliaCheckpointConditioning,
     "EmiliaGuidanceInterval": EmiliaGuidanceInterval,
 }
 NODE_DISPLAY_NAME_MAPPINGS: dict[str, str] = {
     "EmiliaRelativeGarmentSEGS": "Emilia Garment Geometry Prior (not segmentation)",
-    "EmiliaCheckpointConditioning": "Emilia Checkpoint CLIP/VAE Only",
     "EmiliaGuidanceInterval": "Emilia Guidance Interval (cond only at low sigma)",
 }
 _inactive = sorted(

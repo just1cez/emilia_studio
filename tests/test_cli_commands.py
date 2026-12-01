@@ -1,6 +1,8 @@
 """Consumer-visible CLI command and persistence checks."""
 import json
 
+import pytest
+
 from emilia_studio.cli import main
 
 
@@ -28,7 +30,7 @@ def test_gallery_invalid_index_and_empty_directory(tmp_path, monkeypatch, capsys
 def test_machine_workflows_output_is_json(capsys):
     assert main(['workflows']) == 0
     report = json.loads(capsys.readouterr().out)
-    assert 'emilia_ipadapter_highres_production.api.json' in report['canonical_workflows']
+    assert sorted(report['canonical_workflows']) == ['emilia_finish.api.json', 'emilia_native.api.json']
     assert report['builder_parity'] and all(report['builder_parity'].values())
 
 
@@ -69,7 +71,7 @@ def test_compare_and_export_commands_work_offline(tmp_path, monkeypatch, capsys)
     Image.new('RGB', (128, 192), (180, 140, 210)).save(img_a)
     Image.new('RGB', (128, 192), (180, 140, 210)).save(img_b)
     rec_a = img_a.with_suffix('.run.json')
-    rec_a.write_text(json.dumps({'seed': 101, 'profile': 'ultra', 'final': str(img_a)}), encoding='utf-8')
+    rec_a.write_text(json.dumps({'seed': 101, 'profile': 'default', 'final': str(img_a)}), encoding='utf-8')
     assert main(['compare', str(img_a), str(img_b), '--json']) == 0
     cmp_data = json.loads(capsys.readouterr().out)
     assert cmp_data['pixel_identical'] is True
@@ -87,7 +89,7 @@ def test_compare_and_export_commands_work_offline(tmp_path, monkeypatch, capsys)
 
 def test_clean_and_benchmark_commands_work_offline(tmp_path, monkeypatch, capsys):
     temp_dir = tmp_path / 'temp'
-    stage_dir = temp_dir / 'ultra_deadbeef1234'
+    stage_dir = temp_dir / 'default_deadbeef1234'
     stage_dir.mkdir(parents=True)
     (stage_dir / 'server.log').write_text('log bytes', encoding='utf-8')
     keep_dir = temp_dir / 'other_folder'
@@ -110,7 +112,7 @@ def test_clean_and_benchmark_commands_work_offline(tmp_path, monkeypatch, capsys
 def test_clean_never_removes_a_running_render(tmp_path, monkeypatch, capsys):
     from emilia_studio.engine import run_lock
 
-    run_dir = tmp_path / 'temp' / 'quality_running12345'
+    run_dir = tmp_path / 'temp' / 'default_running12345'
     run_dir.mkdir(parents=True)
     (run_dir / 'server.log').write_text('still rendering', encoding='utf-8')
     monkeypatch.setenv('EMILIA_TEMP_DIR', str(tmp_path / 'temp'))
@@ -121,24 +123,25 @@ def test_clean_never_removes_a_running_render(tmp_path, monkeypatch, capsys):
         assert result['removed_count'] == 0
         assert result['skipped_active'] == [str(run_dir)]
         assert (run_dir / 'server.log').is_file()
-    # Once the render is over (or its process died), the directory is ordinary garbage.
     assert main(['clean', '--older-than-hours', '0']) == 0
     assert json.loads(capsys.readouterr().out)['removed_count'] == 1
     assert not run_dir.exists()
 
 
-def test_render_rejects_creative_flags_on_quality_profile_and_routes_ultra(monkeypatch, capsys):
-    assert main(['render', '--profile', 'quality', '--outfit', 'cloak']) == 1
-    assert 'require --profile ultra' in capsys.readouterr().err
+def test_render_routes_creative_flags_and_rejects_removed_legacy_flags(monkeypatch, capsys):
+    for removed in (['render', '--profile', 'quality'], ['render', '--preview'], ['render', '--fast'], ['render', '--resident-vram']):
+        with pytest.raises(SystemExit) as exc:
+            main(removed)
+        assert exc.value.code == 2
+
     captured_kwargs = {}
 
     async def fake_pipeline(self, **kwargs):
         captured_kwargs.update(kwargs)
         return {}
 
-    monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_quality_pipeline', fake_pipeline)
-    assert main(['render', '--profile', 'ultra', '--preset', 'royal-portrait', '--outfit', 'cloak', '--angle', 'side', '--puck', '--magic', 'ice']) == 0
-    assert captured_kwargs['profile'] == 'ultra'
+    monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_pipeline', fake_pipeline)
+    assert main(['render', '--preset', 'royal-portrait', '--outfit', 'cloak', '--angle', 'side', '--puck', '--magic', 'ice']) == 0
     assert captured_kwargs['native_options']['framing'] == 'portrait'
     assert captured_kwargs['native_options']['camera_angle'] == 'side'
     assert captured_kwargs['native_options']['skirt_ipadapter_weight'] == 0.0
@@ -153,8 +156,8 @@ def test_non_canonical_outfit_decouples_base_and_finish_lora_and_batch_command_r
         captured_render.update(kwargs)
         return {}
 
-    monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_quality_pipeline', fake_render)
-    assert main(['render', '--profile', 'ultra', '--outfit', 'frozen-bond', '--angle', 'three-quarter']) == 0
+    monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_pipeline', fake_render)
+    assert main(['render', '--outfit', 'frozen-bond', '--angle', 'three-quarter']) == 0
     assert captured_render['native_options']['lora_strength_base'] == 0.0
     assert captured_render['native_options']['reference_mode'] == 'paired'
     assert captured_render['native_options']['skirt_ipadapter_weight'] == 0.0
@@ -180,18 +183,20 @@ def test_non_canonical_outfit_decouples_base_and_finish_lora_and_batch_command_r
         ]
 
     monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_batch_pipeline', fake_batch)
-    assert main(['batch', '--seeds', '20261113', '20261114', '--profile', 'ultra', '--outfit', 'nightgown']) == 0
+    assert main(['batch', '--seeds', '20261113', '20261114', '--outfit', 'nightgown']) == 0
     assert captured_batch['seeds'] == [20261113, 20261114]
     assert captured_batch['native_options']['lora_strength_base'] == 0.0
     assert captured_batch['finish_options']['lora_strength'] == 0.28
     assert 'Emilia Batch Render Summary' in capsys.readouterr().out
 
 
-def test_experimental_models_pull_list_and_preset_default_seed_and_tuning_flags(monkeypatch, capsys):
+def test_manifest_pull_list_and_preset_default_seed_and_tuning_flags(monkeypatch, capsys):
     assert main(['pull', '--list']) == 0
     out = capsys.readouterr().out
-    assert 'animesharp' in out
-    assert 'illustrious-xl-1.1' in out
+    assert 'sdxl-vae-fp16-fix' in out
+    assert 'required' in out
+    assert 'emilia-lora-legacy' not in out
+    assert 'sdxl-lightning-8step-unet' not in out
 
     captured = {}
 
@@ -199,9 +204,9 @@ def test_experimental_models_pull_list_and_preset_default_seed_and_tuning_flags(
         captured.update(kwargs)
         return {}
 
-    monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_quality_pipeline', fake_render)
+    monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_pipeline', fake_render)
     assert main([
-        'render', '--profile', 'ultra', '--preset', 'moonlit-balcony',
+        'render', '--preset', 'moonlit-balcony',
         '--garment-region', 'brooch_and_collar', '--hires-bridge', 'anime',
         '--secondary-upscaler', '4x-AnimeSharp.safetensors', '--upscale-blend', '0.35',
     ]) == 0
@@ -212,52 +217,24 @@ def test_experimental_models_pull_list_and_preset_default_seed_and_tuning_flags(
     assert captured['finish_options']['upscale_blend_strength'] == 0.35
 
 
-def test_fast_flag_preset_routes_to_quality_and_ultra(monkeypatch, capsys):
-    assert main(['pull', '--list']) == 0
-    assert 'sdxl-vae-fp16-fix' in capsys.readouterr().out
-
-    captured = {}
-
-    async def fake_render(self, **kwargs):
-        captured.update(kwargs)
-        return {}
-
-    monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_quality_pipeline', fake_render)
-    assert main(['render', '--profile', 'quality', '--fast']) == 0
-    assert captured['native_steps'] == 32
-    assert captured['hand_steps'] == 16
-    assert captured['fp16_upscaler'] is True
-    assert captured['fp16_vae'] is True
-    assert captured['fast_tiled_vae'] is True
-
-
 def test_cli_validation_guards_and_bridge_flag_boundaries(tmp_path, monkeypatch, capsys):
     import ollama_comfyui_bridge as bridge
 
     assert main(['idea', '   ']) == 1
-    assert main(['idea', '--profile', 'quality', '--outfit', 'cloak', '爱蜜莉雅微笑']) == 1
-    assert 'require --profile ultra' in capsys.readouterr().err
     assert main(['render', '--port', '0']) == 1
     assert main(['ledger', 'recent', '--limit', '0']) == 1
     assert main(['clean', '--older-than-hours', 'nan']) == 1
 
-    args_dash = bridge.parse_args(['--mode', 'ultra', '--', '-dash-idea'])
+    args_dash = bridge.parse_args(['--', '-dash-idea'])
     cmd = bridge._idea_command(args_dash, '-dash-idea')
+    assert cmd[0] == 'idea'
     assert cmd[-2:] == ['--', '-dash-idea']
 
-    import pytest
-    with pytest.raises(bridge.BridgeError, match='--width'):
-        bridge.main(['--mode', 'ultra', '--width', '832', '爱蜜莉雅'])
-    with pytest.raises(bridge.BridgeError, match='--mode fast'):
-        bridge.main(['--mode', 'fast', '--pag', '爱蜜莉雅'])
 
-
-def test_guidance_interval_and_resident_vram_reach_engine_and_server(monkeypatch, tmp_path):
+def test_guidance_interval_and_default_runtime_flags_reach_engine_and_server(monkeypatch, tmp_path):
     import asyncio
     import sys
     from pathlib import Path
-
-    import pytest
 
     from emilia_studio.config import StudioConfig
     from emilia_studio.engine import EmiliaRenderEngine, RuntimeFlags
@@ -268,27 +245,34 @@ def test_guidance_interval_and_resident_vram_reach_engine_and_server(monkeypatch
         captured.update(kwargs)
         return {}
 
-    monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_quality_pipeline', fake_render)
-    assert main(['render', '--profile', 'ultra', '--guidance-interval', '--resident-vram']) == 0
-    assert captured['guidance_interval'] == 0.35 and captured['resident_vram'] is True
+    monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_pipeline', fake_render)
+    assert main(['render', '--guidance-interval']) == 0
+    assert captured['guidance_interval'] == 0.35
     captured.clear()
     assert main(['render', '--guidance-interval', '0.6']) == 0
-    assert captured['guidance_interval'] == 0.6 and 'resident_vram' not in captured
-    assert main(['render', '--preview', '--guidance-interval']) == 1
+    assert captured['guidance_interval'] == 0.6
 
     commands = []
+    envs = []
 
-    def fake_popen(cmd, **kwargs):
+    def fake_popen(cmd, *, env=None, **kwargs):
         commands.append(cmd)
+        envs.append(dict(env or {}))
         raise RuntimeError('stop')
 
     monkeypatch.setattr('emilia_studio.engine.subprocess.Popen', fake_popen)
     monkeypatch.setattr('emilia_studio.engine._assert_port_available', lambda host, port: None)
     (tmp_path / 'app').mkdir()
     engine = EmiliaRenderEngine(config=StudioConfig(root_dir=tmp_path, app_dir=tmp_path / 'app', conda_python=Path(sys.executable)))
-    for flags in (RuntimeFlags(), RuntimeFlags(resident_vram=True)):
+    for flags in (RuntimeFlags(), RuntimeFlags(fp16_upscaler=False, fp16_vae=False, fast_tiled_vae=False)):
         with pytest.raises(RuntimeError, match='stop'):
             asyncio.run(engine._stage_server('native', tmp_path, 8199, flags).__aenter__())
-    default, resident = commands
-    assert default[default.index('--reserve-vram') + 1] == '0.8' and '--disable-dynamic-vram' not in default
-    assert resident[resident.index('--reserve-vram') + 1] == '0.1' and '--disable-dynamic-vram' in resident
+    default_cmd, fp32_cmd = commands
+    default_env, fp32_env = envs
+    assert default_cmd[default_cmd.index('--reserve-vram') + 1] == '0.8'
+    assert '--fp16-vae' in default_cmd and '--disable-dynamic-vram' not in default_cmd
+    assert default_env.get('EMILIA_FP16_UPSCALER') == '1'
+    assert default_env.get('EMILIA_FAST_TILED_VAE') == '1'
+    assert '--fp32-vae' in fp32_cmd
+    assert 'EMILIA_FP16_UPSCALER' not in fp32_env
+    assert 'EMILIA_FAST_TILED_VAE' not in fp32_env

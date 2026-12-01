@@ -1,51 +1,39 @@
-"""Workflow construction and auditing for Emilia Studio."""
+"""Declarative single-profile workflow construction and auditing for Emilia Studio."""
 
 from __future__ import annotations
 
 import json
-from copy import deepcopy
 import math
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from .config import EMILIA_ANGLE_SPECS, ULTRA_FRAMING_LEADS, StudioConfig, drop_unrequested_posture_negatives, load_config
+from .config import (
+    EMILIA_ANGLE_SPECS,
+    FRAMING_LEADS,
+    StudioConfig,
+    drop_unrequested_posture_negatives,
+    load_config,
+)
 
 # Node ids of the image a stage hands to the next one; the engine never hard-codes graph layout.
 NATIVE_OUTPUT_NODE = "9"
 EYE_REPAIR_OUTPUT_NODE = "22"
 FINAL_OUTPUT_NODE = "16"
 
-# Official ByteDance full-UNet recipe: CFG 1, Euler + sgm_uniform,
-# with the checkpoint matching the inference step count.
-# https://huggingface.co/ByteDance/SDXL-Lightning
-LIGHTNING_PREVIEW_UNET = "sdxl_lightning_8step_unet.safetensors"
-LIGHTNING_PREVIEW_STEPS = 8
-
-
-def _preview_sampling(pag: bool, steps: int) -> None:
-    if pag:
-        raise ValueError("SDXL-Lightning preview does not support PAG")
-    if isinstance(steps, bool) or not isinstance(steps, int) or steps != LIGHTNING_PREVIEW_STEPS:
-        raise ValueError("SDXL-Lightning 8-step preview requires exactly 8 steps")
+DEFAULT_CHECKPOINT = "Illustrious-XL-v0.1.safetensors"
+DEFAULT_VAE = "sdxl-vae-fp16-fix.safetensors"
+DEFAULT_UPSCALER = "RealESRGAN_x4plus_anime_6B.pth"
 
 
 @dataclass
 class WorkflowSpec:
     """Declarative specification for Emilia workflows."""
+
     graph: Dict[str, Any]
     visual_template: Optional[Path] = None
 
-_PARSED_WORKFLOW_CACHE: dict[tuple[str, int, int], Dict[str, Any]] = {}
-
-
-
-def _fast_clone_json(obj: Any) -> Any:
-    if isinstance(obj, dict):
-        return {k: _fast_clone_json(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_fast_clone_json(v) for v in obj]
-    return obj
 
 def _choice(name: str, value: str, choices: tuple[str, ...]) -> None:
     if value not in choices:
@@ -67,35 +55,28 @@ def _model_name(name: str, value: str) -> None:
         raise ValueError(f"{name} must be a category-relative model filename")
 
 
+def _seed(value: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 0xFFFFFFFFFFFFFFFF:
+        raise ValueError("seed must be a non-negative 64-bit integer")
+
+
 class EmiliaWorkflowBuilder:
-    """Builder for constructing standard Emilia API graphs."""
-    
+    """Builder for constructing Emilia Studio's single canonical multi-scale API graphs."""
+
     def __init__(self, config: StudioConfig | None = None):
         self.config = config or load_config()
-
-    def _load_api(self, name: str) -> Dict[str, Any]:
-        path = self.config.workflows_dir / name
-        resolved = path.resolve()
-        st = resolved.stat()
-        key = (str(resolved), st.st_mtime_ns, st.st_size)
-        parsed = _PARSED_WORKFLOW_CACHE.get(key)
-        if parsed is None:
-            parsed = json.loads(resolved.read_text(encoding="utf-8"))
-            _PARSED_WORKFLOW_CACHE[key] = parsed
-        return _fast_clone_json(parsed)
 
     @staticmethod
     def inject_external_vae(
         graph: Dict[str, Any],
-        vae_name: str = "sdxl-vae-fp16-fix.safetensors",
+        vae_name: str = DEFAULT_VAE,
     ) -> Dict[str, Any]:
-        """Rewire checkpoint VAE outputs, including the preview's CLIP/VAE-only loader."""
+        """Rewire checkpoint VAE outputs (or existing node 90 VAELoader) to ``vae_name``."""
         _model_name("vae_name", vae_name)
-        vae_output = 1 if graph.get("4", {}).get("class_type") == "EmiliaCheckpointConditioning" else 2
         rewired = False
         for node in graph.values():
             inputs = node.get("inputs")
-            if isinstance(inputs, dict) and inputs.get("vae") == ["4", vae_output]:
+            if isinstance(inputs, dict) and inputs.get("vae") in (["4", 2], ["90", 0]):
                 inputs["vae"] = ["90", 0]
                 rewired = True
         if rewired:
@@ -129,145 +110,7 @@ class EmiliaWorkflowBuilder:
             raise ValueError("Guidance interval needs a graph with a KSampler")
         return graph
 
-    def build_highres_native(
-        self,
-        seed: int = 20261027,
-        pag: bool = False,
-        pag_scale: float = 1.0,
-        positive_prompt: str | None = None,
-        negative_prompt: str | None = None,
-        width: int = 1152,
-        height: int = 1728,
-        steps: int = 36,
-        cfg: float = 5.5,
-        ipadapter_weight: float = 0.4,
-        ipadapter_end_at: float = 0.75,
-        filename_prefix: str | None = None
-    ) -> Dict[str, Any]:
-        graph = self._load_api("emilia_ipadapter_highres_production.api.json")
-        graph["3"]["inputs"]["seed"] = seed
-        graph["3"]["inputs"]["steps"] = steps
-        graph["3"]["inputs"]["cfg"] = cfg
-        graph["5"]["inputs"].update(width=width, height=height)
-        graph["42"]["inputs"].update(weight=ipadapter_weight, end_at=ipadapter_end_at)
-        if positive_prompt:
-            graph["6"]["inputs"]["text"] = positive_prompt
-        if negative_prompt:
-            graph["7"]["inputs"]["text"] = negative_prompt
-        if filename_prefix:
-            graph["9"]["inputs"]["filename_prefix"] = filename_prefix
-        
-        if pag:
-            graph["60"] = {
-                "class_type": "PerturbedAttentionGuidance",
-                "inputs": {"model": graph["3"]["inputs"]["model"], "scale": pag_scale}
-            }
-            graph["3"]["inputs"]["model"] = ["60", 0]
-            if not filename_prefix:
-                graph["9"]["inputs"]["filename_prefix"] = "emilia/community/quality_pag_native"
-        
-        return graph
-
-    def build_highres_finish(
-        self,
-        image_path: str,
-        seed: int = 20261027,
-        pag: bool = False,
-        face_denoise: float = 0.22,
-        hand_denoise: float = 0.24,
-        face_steps: int = 20,
-        hand_steps: int = 20,
-        upscale_factor: float = 2.0
-    ) -> Dict[str, Any]:
-        graph = self._load_api("emilia_ipadapter_highres_upscale.api.json")
-        graph["1"]["inputs"]["image"] = image_path
-        graph["21"]["inputs"]["seed"] = (seed + 3) & 0xFFFFFFFFFFFFFFFF
-        graph["21"]["inputs"]["denoise"] = face_denoise
-        graph["21"]["inputs"]["steps"] = face_steps
-        graph["28"]["inputs"]["seed"] = (seed + 4) & 0xFFFFFFFFFFFFFFFF
-        graph["28"]["inputs"]["denoise"] = hand_denoise
-        graph["28"]["inputs"]["steps"] = hand_steps
-        if upscale_factor != 2.0 and "15" in graph and "inputs" in graph["15"]:
-            graph["15"]["inputs"]["scale_by"] = round(float(upscale_factor) / 4.0, 4)
-        if pag:
-            graph["29"]["inputs"]["filename_prefix"] = "emilia/community/quality_pag_refined"
-            graph["16"]["inputs"]["filename_prefix"] = "emilia/community/quality_pag_finished"
-            
-        return graph
-
-    def build_eye_repair(
-        self,
-        image_path: str,
-        seed: int = 20260936,
-        denoise: float = 0.42,
-        steps: int = 16,
-        guide_size: int = 640,
-        upscale: bool = True
-    ) -> Dict[str, Any]:
-        graph = self._load_api("emilia_eye_repair.api.json")
-        graph["1"]["inputs"]["image"] = image_path
-        graph["21"]["inputs"].update({
-            "seed": seed,
-            "denoise": denoise,
-            "steps": steps,
-            "guide_size": guide_size
-        })
-        if not upscale:
-            for node_id in ("13", "14", "15", "16"):
-                graph.pop(node_id, None)
-        return graph
-
-    def build_ultra_eye_repair(
-        self,
-        image_path: str,
-        seed: int,
-        *,
-        native_graph: Dict[str, Any],
-        lora_name: str | None = None,
-        lora_strength: float | None = None,
-    ) -> Dict[str, Any]:
-        """Eye repair for an ultra native: same checkpoint and LoRA, ultra face prompts.
-
-        The LoRA never drops below 0.25 here, so zero-LoRA alternate outfits still
-        get identity guidance while the eyes are repainted.
-        """
-        if lora_name is not None:
-            _model_name("lora_name", lora_name)
-        if lora_strength is not None:
-            _range("lora_strength", lora_strength, -100.0, 100.0)
-        graph = self.build_eye_repair(image_path=image_path, seed=seed, upscale=False)
-        native_lora = native_graph["10"]["inputs"]
-        strength = max(0.25, float(native_lora["strength_model"] if lora_strength is None else lora_strength))
-        graph["4"]["inputs"]["ckpt_name"] = native_graph["4"]["inputs"]["ckpt_name"]
-        graph["10"]["inputs"].update(
-            lora_name=lora_name or native_lora["lora_name"],
-            strength_model=strength,
-            strength_clip=strength,
-        )
-        graph["17"]["inputs"]["text"] = self.config.ultra_face_positive_prompt
-        graph["18"]["inputs"]["text"] = self.config.ultra_face_negative_prompt
-        graph["21"]["inputs"].update(feather=12, noise_mask_feather=0)
-        return graph
-
-    def build_lora_native(
-        self,
-        positive_prompt: str,
-        seed: int,
-        width: int = 832,
-        height: int = 1216,
-        steps: int = 24,
-        cfg: float = 5.5,
-        filename_prefix: str = "ollama_animagine"
-    ) -> Dict[str, Any]:
-        graph = self._load_api("emilia_lora_native.api.json")
-        graph["3"]["inputs"].update(seed=seed, steps=steps, cfg=cfg)
-        graph["5"]["inputs"].update(width=width, height=height)
-        graph["6"]["inputs"]["text"] = positive_prompt
-        graph["9"]["inputs"]["filename_prefix"] = filename_prefix
-        return graph
-
-
-    def build_ultra_native(
+    def build_native(
         self,
         seed: int = 20261027,
         pag: bool = False,
@@ -296,26 +139,24 @@ class EmiliaWorkflowBuilder:
         camera_angle: str = "auto",
         reference_mode: str = "single",
         hires_bridge: str = "lanczos",
-        checkpoint_name: str = "Illustrious-XL-v0.1.safetensors",
+        checkpoint_name: str = DEFAULT_CHECKPOINT,
+        vae_name: str | None = DEFAULT_VAE,
         downscale_factor: float | None = None,
     ) -> Dict[str, Any]:
-        """Build ultra native; experimental references/bridge/downscale are opt-in.
+        """Build Stage 1 multi-scale native graph (832x1216 -> 1152x1728 Hires.fix).
 
-        Only front and three-quarter face references are verified. Other angles
-        affect text conditioning, not a promise of pose-matched face imagery.
-        Portrait omits outfit IPA; upper-body moves its soft mask to the torso.
-        ``downscale_factor`` enables Kohya Deep Shrink on the base pass only.
         The graph depends only on its arguments and configuration, never on which
-        model files happen to be installed: a missing LoRA, adapter or reference
+        model files happen to be installed: a missing LoRA, adapter, VAE or reference
         image fails ComfyUI validation instead of silently changing the image.
         """
-        if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= 0xFFFFFFFFFFFFFFFF:
-            raise ValueError("seed must be a non-negative 64-bit integer")
+        _seed(seed)
         _choice("framing", framing, ("full_body", "upper_body", "portrait"))
         _choice("camera_angle", camera_angle, ("auto", "front", "three-quarter", "side", "high-angle", "low-angle"))
         _choice("reference_mode", reference_mode, ("single", "paired"))
         _choice("hires_bridge", hires_bridge, ("lanczos", "anime"))
         _model_name("checkpoint_name", checkpoint_name)
+        if vae_name is not None:
+            _model_name("vae_name", vae_name)
         if lora_name is not None:
             _model_name("lora_name", lora_name)
         if downscale_factor is not None:
@@ -340,11 +181,12 @@ class EmiliaWorkflowBuilder:
             _range(name, value, 0.0, 100.0)
         for name, value in (("lora_strength_base", lora_strength_base), ("lora_strength_hires", lora_strength_hires)):
             _range(name, value, -100.0, 100.0)
-        pos = positive_prompt or self.config.ultra_positive_prompt
+
+        pos = positive_prompt or self.config.positive_prompt
         # A custom positive prompt that does not ask for a standing figure must not have its pose negated.
-        neg = negative_prompt or drop_unrequested_posture_negatives(self.config.ultra_negative_prompt, positive_prompt or None)
+        neg = negative_prompt or drop_unrequested_posture_negatives(self.config.negative_prompt, positive_prompt or None)
         if not positive_prompt and framing != "full_body":
-            pos = pos.replace(ULTRA_FRAMING_LEADS["full_body"], ULTRA_FRAMING_LEADS[framing])
+            pos = pos.replace(FRAMING_LEADS["full_body"], FRAMING_LEADS[framing])
             if framing == "portrait":
                 pos = ", ".join(
                     t.strip()
@@ -359,7 +201,12 @@ class EmiliaWorkflowBuilder:
             )
         if camera_angle == "auto":
             lowered = pos.casefold()
-            for resolved, cues in (("high-angle", ("from above", "high-angle")), ("low-angle", ("from below", "low-angle")), ("side", ("from side", "side profile", "looking back")), ("three-quarter", ("three-quarter", "three quarter", "3/4"))):
+            for resolved, cues in (
+                ("high-angle", ("from above", "high-angle")),
+                ("low-angle", ("from below", "low-angle")),
+                ("side", ("from side", "side profile", "looking back")),
+                ("three-quarter", ("three-quarter", "three quarter", "3/4")),
+            ):
                 if any(cue in lowered for cue in cues):
                     camera_angle = resolved
                     break
@@ -377,24 +224,22 @@ class EmiliaWorkflowBuilder:
         primary_ref = angle_spec["primary_ref"]
         if primary_ref not in verified_faces:
             raise ValueError(f"No verified face reference configured for {camera_angle!r}")
-        # Never feed the registry's action/full-body or unverified angle images to face IPA.
         secondary_ref = next(ref for ref in verified_faces if ref != primary_ref)
-        out_prefix = filename_prefix or (
-            "emilia/ultra/01_pag_base" if pag else "emilia/ultra/01_base"
-        )
-        lora_name = lora_name or self.config.ultra_lora_name
+        out_prefix = filename_prefix or ("emilia/default/01_pag_base" if pag else "emilia/default/01_base")
+        lora_name = lora_name or self.config.lora_name
         use_skirt_ipa = framing != "portrait" and skirt_ipadapter_weight > 0
+        vae_ref: list[Any] = ["90", 0] if vae_name is not None else ["4", 2]
 
         graph: Dict[str, Any] = {
             "1": {
                 "class_type": "LoadImage",
                 "inputs": {"image": primary_ref},
-                "_meta": {"title": "Official clean center face reference" if primary_ref == "official_face_center_clean.png" else "Verified three-quarter face identity reference (not exact camera-pose guidance)"},
+                "_meta": {"title": "Official clean center face reference" if primary_ref == "official_face_center_clean.png" else "Verified three-quarter face identity reference"},
             },
             "4": {
                 "class_type": "CheckpointLoaderSimple",
                 "inputs": {"ckpt_name": checkpoint_name},
-                "_meta": {"title": "Illustrious XL v0.1" if checkpoint_name == "Illustrious-XL-v0.1.safetensors" else checkpoint_name},
+                "_meta": {"title": "Illustrious XL v0.1" if checkpoint_name == DEFAULT_CHECKPOINT else checkpoint_name},
             },
             "10": {
                 "class_type": "LoraLoader",
@@ -429,7 +274,7 @@ class EmiliaWorkflowBuilder:
                     "text": pos,
                     "clip": ["4", 1] if lora_strength_hires == 0 else (["10", 1] if lora_strength_hires == lora_strength_base else ["11", 1]),
                 },
-                "_meta": {"title": "Pass 2: Painterly Illustrious lighting & detail conditioning"},
+                "_meta": {"title": "Pass 2: Painterly lighting & detail conditioning"},
             },
             "7": {
                 "class_type": "CLIPTextEncode",
@@ -468,6 +313,12 @@ class EmiliaWorkflowBuilder:
                 "_meta": {"title": "SDXL Native 832x1216 Proportion Canvas"},
             },
         }
+        if vae_name is not None:
+            graph["90"] = {
+                "class_type": "VAELoader",
+                "inputs": {"vae_name": vae_name},
+                "_meta": {"title": f"External VAE ({vae_name})"},
+            }
         if reference_mode == "paired" and ipadapter_weight > 0:
             graph["100"] = {
                 "class_type": "LoadImage",
@@ -486,8 +337,6 @@ class EmiliaWorkflowBuilder:
             graph["42"]["inputs"]["image"] = ["104", 0]
             graph["42"]["_meta"]["title"] = "Average verified face embeddings (one output image)"
         elif ipadapter_weight > 0:
-            # Top-anchored 1:1 crop preserves Emilia's crown braid and white hair rose
-            # from the 277x416 official clean reference (center crop clips y < 69).
             graph["101"] = {
                 "class_type": "PrepImageForClipVision",
                 "inputs": {"image": ["1", 0], "interpolation": "LANCZOS", "crop_position": "top", "sharpening": 0.0},
@@ -617,13 +466,13 @@ class EmiliaWorkflowBuilder:
             "class_type": "VAEDecodeTiled",
             "inputs": {
                 "samples": ["3", 0],
-                "vae": ["4", 2],
+                "vae": list(vae_ref),
                 "tile_size": 512,
                 "overlap": 64,
                 "temporal_size": 64,
                 "temporal_overlap": 8,
             },
-            "_meta": {"title": "FP32 Tiled Decode 832x1216"},
+            "_meta": {"title": "Tiled Decode 832x1216"},
         }
         graph["51"] = {
             "class_type": "ImageScale",
@@ -632,8 +481,6 @@ class EmiliaWorkflowBuilder:
                 "upscale_method": "lanczos",
                 "width": width,
                 "height": height,
-                # 832x1216 is not exactly 2:3; "center" trims ~11 px per side of the
-                # base instead of stretching the figure 2.6% taller to 1152x1728.
                 "crop": "center",
             },
             "_meta": {"title": "Lanczos Pixel Upscale to 1152x1728 (aspect-preserving center crop)"},
@@ -641,7 +488,7 @@ class EmiliaWorkflowBuilder:
         if hires_bridge == "anime":
             graph["56"] = {
                 "class_type": "UpscaleModelLoader",
-                "inputs": {"model_name": "RealESRGAN_x4plus_anime_6B.pth"},
+                "inputs": {"model_name": DEFAULT_UPSCALER},
             }
             graph["57"] = {
                 "class_type": "ImageUpscaleWithModel",
@@ -653,13 +500,13 @@ class EmiliaWorkflowBuilder:
             "class_type": "VAEEncodeTiled",
             "inputs": {
                 "pixels": ["51", 0],
-                "vae": ["4", 2],
+                "vae": list(vae_ref),
                 "tile_size": 512,
                 "overlap": 64,
                 "temporal_size": 64,
                 "temporal_overlap": 8,
             },
-            "_meta": {"title": "FP32 Tiled Encode 1152x1728"},
+            "_meta": {"title": "Tiled Encode 1152x1728"},
         }
         hires_model_ref: list[Any] = (
             ["4", 0]
@@ -694,13 +541,13 @@ class EmiliaWorkflowBuilder:
             "class_type": "VAEDecodeTiled",
             "inputs": {
                 "samples": ["53", 0],
-                "vae": ["4", 2],
+                "vae": list(vae_ref),
                 "tile_size": 512,
                 "overlap": 64,
                 "temporal_size": 64,
                 "temporal_overlap": 8,
             },
-            "_meta": {"title": "FP32 Tiled Decode 1152x1728"},
+            "_meta": {"title": "Tiled Decode 1152x1728"},
         }
         graph["9"] = {
             "class_type": "SaveImage",
@@ -712,147 +559,142 @@ class EmiliaWorkflowBuilder:
         }
         return graph
 
-    def build_lightning_preview(
+    def build_eye_repair(
         self,
-        seed: int = 20261027,
-        pag: bool = False,
-        steps: int = LIGHTNING_PREVIEW_STEPS,
+        image_path: str,
+        seed: int,
         *,
-        positive_prompt: str | None = None,
-        negative_prompt: str | None = None,
-        width: int = 832,
-        height: int = 1216,
-        checkpoint_name: str = "Illustrious-XL-v0.1.safetensors",
-        filename_prefix: str = "emilia/preview/01_lightning8_unet",
+        native_graph: Dict[str, Any] | None = None,
+        checkpoint_name: str = DEFAULT_CHECKPOINT,
+        lora_name: str | None = None,
+        lora_strength: float | None = None,
+        vae_name: str | None = DEFAULT_VAE,
+        denoise: float = 0.42,
+        steps: int = 16,
+        guide_size: int = 640,
     ) -> Dict[str, Any]:
-        """Official distilled UNet, text-only; checkpoint supplies CLIP/VAE only.
+        """Targeted Stage 2 pre-finish face pass to repair iris color drift (no upscale).
 
-        No identity LoRA, image reference, IPA, PAG, hires or CFG override is
-        accepted. Negative text is recorded but CFG 1 does not apply negative
-        guidance. This is not a production identity/composition or timing promise.
-        Requires the EmiliaCheckpointConditioning runtime node, which avoids
-        loading the unused checkpoint UNet. External VAE selection is explicit.
+        LoRA strength never drops below 0.25 so zero-LoRA alternate outfits still
+        receive Emilia eye/face identity guidance during iris repair.
         """
-        _preview_sampling(pag, steps)
-        if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= 0xFFFFFFFFFFFFFFFF:
-            raise ValueError("seed must be a non-negative 64-bit integer")
-        for name, value in (("width", width), ("height", height)):
-            if isinstance(value, bool) or not isinstance(value, int) or not 64 <= value <= 16384 or value % 8:
-                raise ValueError(f"{name} must be an integer multiple of 8 between 64 and 16384")
-        _model_name("checkpoint_name", checkpoint_name)
-        return {
+        _seed(seed)
+        if lora_name is not None:
+            _model_name("lora_name", lora_name)
+        if lora_strength is not None:
+            _range("lora_strength", lora_strength, -100.0, 100.0)
+        if vae_name is not None:
+            _model_name("vae_name", vae_name)
+        _range("denoise", denoise, 0.0, 1.0)
+        if isinstance(steps, bool) or not isinstance(steps, int) or not 1 <= steps <= 10000:
+            raise ValueError("steps must be an integer between 1 and 10000")
+        if isinstance(guide_size, bool) or not isinstance(guide_size, int) or not 64 <= guide_size <= 16384:
+            raise ValueError("guide_size must be an integer between 64 and 16384")
+
+        ckpt = checkpoint_name
+        resolved_lora = lora_name or self.config.lora_name
+        strength = 0.25 if lora_strength is None else max(0.25, float(lora_strength))
+        if native_graph is not None:
+            ckpt = native_graph["4"]["inputs"]["ckpt_name"]
+            native_lora = native_graph["10"]["inputs"]
+            resolved_lora = lora_name or native_lora["lora_name"]
+            strength = max(0.25, float(native_lora["strength_model"] if lora_strength is None else lora_strength))
+        _model_name("checkpoint_name", ckpt)
+        vae_ref: list[Any] = ["90", 0] if vae_name is not None else ["4", 2]
+
+        graph: Dict[str, Any] = {
+            "1": {
+                "class_type": "LoadImage",
+                "inputs": {"image": image_path},
+                "_meta": {"title": "Native candidate requiring iris repair"},
+            },
             "4": {
-                "class_type": "EmiliaCheckpointConditioning",
-                "inputs": {"ckpt_name": checkpoint_name},
-                "_meta": {"title": "Checkpoint CLIP/VAE only (UNet not loaded)"},
+                "class_type": "CheckpointLoaderSimple",
+                "inputs": {"ckpt_name": ckpt},
+                "_meta": {"title": "Illustrious XL v0.1" if ckpt == DEFAULT_CHECKPOINT else ckpt},
             },
-            "91": {
-                "class_type": "UNETLoader",
-                "inputs": {"unet_name": LIGHTNING_PREVIEW_UNET, "weight_dtype": "default"},
-                "_meta": {"title": "Official ByteDance SDXL-Lightning 8-step UNet"},
-            },
-            "6": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {"clip": ["4", 0], "text": self.config.base_positive_prompt if positive_prompt is None else positive_prompt},
-            },
-            "7": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {"clip": ["4", 0], "text": self.config.base_negative_prompt if negative_prompt is None else negative_prompt},
-                "_meta": {"title": "Negative text recorded; guidance inactive at CFG 1"},
-            },
-            "5": {
-                "class_type": "EmptyLatentImage",
-                "inputs": {"width": width, "height": height, "batch_size": 1},
-            },
-            "3": {
-                "class_type": "KSampler",
+            "10": {
+                "class_type": "LoraLoader",
                 "inputs": {
-                    "model": ["91", 0], "positive": ["6", 0], "negative": ["7", 0],
-                    "latent_image": ["5", 0], "seed": seed, "steps": steps,
-                    "cfg": 1.0, "sampler_name": "euler", "scheduler": "sgm_uniform", "denoise": 1.0,
+                    "model": ["4", 0],
+                    "clip": ["4", 1],
+                    "lora_name": resolved_lora,
+                    "strength_model": strength,
+                    "strength_clip": strength,
                 },
-                "_meta": {"title": "Official UNet text-only preview / 8 steps / CFG 1"},
+                "_meta": {"title": "Emilia Identity LoRA (Eye Repair)"},
             },
-            "8": {
-                "class_type": "VAEDecodeTiled",
+            "17": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": self.config.face_positive_prompt, "clip": ["10", 1]},
+                "_meta": {"title": "Eye repair positive prompt"},
+            },
+            "18": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": self.config.face_negative_prompt, "clip": ["10", 1]},
+                "_meta": {"title": "Eye repair negative prompt"},
+            },
+            "20": {
+                "class_type": "UltralyticsDetectorProvider",
+                "inputs": {"model_name": "bbox/face_yolov8n.pt"},
+                "_meta": {"title": "Face detector / YOLOv8n"},
+            },
+            "21": {
+                "class_type": "FaceDetailer",
                 "inputs": {
-                    "samples": ["3", 0], "vae": ["4", 1], "tile_size": 512,
-                    "overlap": 64, "temporal_size": 64, "temporal_overlap": 8,
+                    "image": ["1", 0],
+                    "model": ["10", 0],
+                    "clip": ["10", 1],
+                    "vae": list(vae_ref),
+                    "guide_size": guide_size,
+                    "guide_size_for": True,
+                    "max_size": 1024,
+                    "seed": seed,
+                    "steps": steps,
+                    "cfg": 5.0,
+                    "sampler_name": "dpmpp_2m",
+                    "scheduler": "karras",
+                    "positive": ["17", 0],
+                    "negative": ["18", 0],
+                    "denoise": denoise,
+                    "feather": 12,
+                    "noise_mask": True,
+                    "noise_mask_feather": 0,
+                    "inpaint_model": False,
+                    "tiled_encode": False,
+                    "tiled_decode": False,
+                    "force_inpaint": True,
+                    "bbox_threshold": 0.45,
+                    "bbox_dilation": 12,
+                    "bbox_crop_factor": 2.5,
+                    "sam_detection_hint": "none",
+                    "sam_dilation": 0,
+                    "sam_threshold": 0.93,
+                    "sam_bbox_expansion": 0,
+                    "sam_mask_hint_threshold": 0.7,
+                    "sam_mask_hint_use_negative": "False",
+                    "drop_size": 10,
+                    "bbox_detector": ["20", 0],
+                    "wildcard": "",
+                    "cycle": 1,
                 },
+                "_meta": {"title": "Targeted iris-repair FaceDetailer"},
             },
-            "9": {
+            "22": {
                 "class_type": "SaveImage",
-                "inputs": {"images": ["8", 0], "filename_prefix": filename_prefix},
-                "_meta": {"title": f"Save {width}x{height} text-only preview (not production)"},
+                "inputs": {"images": ["21", 0], "filename_prefix": "emilia/default/eye_repair_native"},
+                "_meta": {"title": "Save eye-repaired 1152x1728 native"},
             },
         }
+        if vae_name is not None:
+            graph["90"] = {
+                "class_type": "VAELoader",
+                "inputs": {"vae_name": vae_name},
+                "_meta": {"title": f"External VAE ({vae_name})"},
+            }
+        return graph
 
-    def build_highres_preview(
-        self,
-        seed: int = 20261027,
-        pag: bool = False,
-        steps: int = LIGHTNING_PREVIEW_STEPS,
-        *,
-        positive_prompt: str | None = None,
-        negative_prompt: str | None = None,
-        width: int = 832,
-        height: int = 1216,
-        checkpoint_name: str = "Illustrious-XL-v0.1.safetensors",
-        filename_prefix: str = "emilia/preview/01_quality_lightning8_unet",
-    ) -> Dict[str, Any]:
-        """Quality-profile text-only preview; see build_lightning_preview's contract."""
-        return self.build_lightning_preview(
-            seed=seed, pag=pag, steps=steps, positive_prompt=positive_prompt,
-            negative_prompt=negative_prompt, width=width, height=height,
-            checkpoint_name=checkpoint_name, filename_prefix=filename_prefix,
-        )
-
-    def build_ultra_preview(
-        self,
-        seed: int = 20261027,
-        pag: bool = False,
-        steps: int = LIGHTNING_PREVIEW_STEPS,
-        *,
-        positive_prompt: str | None = None,
-        negative_prompt: str | None = None,
-        base_width: int = 832,
-        base_height: int = 1216,
-        framing: str = "full_body",
-        camera_angle: str = "auto",
-        checkpoint_name: str = "Illustrious-XL-v0.1.safetensors",
-        filename_prefix: str = "emilia/preview/01_ultra_lightning8_unet",
-    ) -> Dict[str, Any]:
-        """Ultra text composition only: no production identity/model patch options.
-
-        Framing/camera angle adjust default text, never select reference images.
-        Explicit custom prompts are preserved except missing explicit angle tags.
-        Other arguments obey build_lightning_preview's narrow sampling contract.
-        """
-        _choice("framing", framing, ("full_body", "upper_body", "portrait"))
-        _choice("camera_angle", camera_angle, ("auto", "front", "three-quarter", "side", "high-angle", "low-angle"))
-        pos = self.config.ultra_positive_prompt if positive_prompt is None else positive_prompt
-        neg = self.config.ultra_negative_prompt if negative_prompt is None else negative_prompt
-        if positive_prompt is None and framing != "full_body":
-            pos = pos.replace(ULTRA_FRAMING_LEADS["full_body"], ULTRA_FRAMING_LEADS[framing])
-            if framing == "portrait":
-                pos = ", ".join(
-                    t.strip() for t in pos.split(",")
-                    if not any(w in t for w in ("skirt", "stockings", "boots", "thighs", "zettai", "coattails", "legs"))
-                )
-        if negative_prompt is None and framing != "full_body":
-            neg = ", ".join(t.strip() for t in neg.split(",") if t.strip() not in ("cropped feet", "feet out of frame"))
-        if camera_angle != "auto":
-            existing = {t.strip().casefold() for t in pos.split(",")}
-            missing = [t.strip() for t in EMILIA_ANGLE_SPECS[camera_angle]["tags"].split(",") if t.strip() and t.strip().casefold() not in existing]
-            if missing:
-                pos = f"{pos}, {', '.join(missing)}"
-        return self.build_lightning_preview(
-            seed=seed, pag=pag, steps=steps, positive_prompt=pos, negative_prompt=neg,
-            width=base_width, height=base_height, checkpoint_name=checkpoint_name,
-            filename_prefix=filename_prefix,
-        )
-
-    def build_ultra_finish(
+    def build_finish(
         self,
         image_path: str,
         seed: int = 20261027,
@@ -868,34 +710,21 @@ class EmiliaWorkflowBuilder:
         hand_guide_size: int = 512,
         hand_max_size: int = 1024,
         upscale_factor: float = 2.0,
-        checkpoint_name: str = "Illustrious-XL-v0.1.safetensors",
+        checkpoint_name: str = DEFAULT_CHECKPOINT,
+        vae_name: str | None = DEFAULT_VAE,
         garment_region: str | None = None,
         garment_denoise: float = 0.18,
         garment_steps: int = 20,
         upscale_blend_strength: float = 0.0,
-        upscaler_name: str = "RealESRGAN_x4plus_anime_6B.pth",
+        upscaler_name: str = DEFAULT_UPSCALER,
         secondary_upscaler_name: str | None = None,
     ) -> Dict[str, Any]:
-        """Build ultra finishing on the shared finish template (face YOLO, hand YOLO + SAM).
-
-        Crop context is sized so ``guide_size * crop_factor`` fits ``max_size``:
-        the face (bbox crop 1.6) and hands (crop 2.0) get about 640/512 sampled
-        pixels instead of being clamped to ~400/~250 inside the same 1024 canvas.
-        The hand detailer samples through a feathered mask (``noise_mask_feather``
-        8, which enables DifferentialDiffusion) dilated 12 px past the detector
-        mask, so denoise 0.40 can redraw fingers without a hard latent seam.
-        ``garment_region`` opts into a face-relative geometry prior, not garment
-        detection. It reuses the face mask and hand detailer's sampling settings.
-        ``upscale_blend_strength`` mixes Lanczos (or ``secondary_upscaler_name``)
-        into the primary upscaler result. Zero keeps the existing one-model path
-        and never loads the secondary model. Both branches use the exact target
-        size, independent of the selected models' native scale factors.
-        Explicit model selections are passed through without fallback.
-        """
-        if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= 0xFFFFFFFFFFFFFFFF:
-            raise ValueError("seed must be a non-negative 64-bit integer")
+        """Build Stage 2 finishing graph: FaceDetailer, SAM Hand Detailer, and 2x Upscale."""
+        _seed(seed)
         _model_name("checkpoint_name", checkpoint_name)
         _model_name("upscaler_name", upscaler_name)
+        if vae_name is not None:
+            _model_name("vae_name", vae_name)
         if secondary_upscaler_name is not None:
             _model_name("secondary_upscaler_name", secondary_upscaler_name)
         if lora_name is not None:
@@ -914,40 +743,193 @@ class EmiliaWorkflowBuilder:
                 raise ValueError(f"{name} must be an integer between 64 and 16384")
         if face_guide_size > face_max_size or hand_guide_size > hand_max_size:
             raise ValueError("Detailer guide sizes must not exceed their max sizes")
-        lora_name = lora_name or self.config.ultra_lora_name
-        graph = self.build_highres_finish(
-            image_path=image_path,
-            seed=seed,
-            pag=pag,
-            face_denoise=face_denoise,
-            hand_denoise=hand_denoise,
-            face_steps=face_steps,
-            hand_steps=hand_steps,
-            upscale_factor=upscale_factor,
-        )
-        graph["4"]["inputs"]["ckpt_name"] = checkpoint_name
-        if checkpoint_name != "Illustrious-XL-v0.1.safetensors":
-            graph["4"]["_meta"]["title"] = checkpoint_name
-        graph["13"]["inputs"]["model_name"] = upscaler_name
-        if upscaler_name != "RealESRGAN_x4plus_anime_6B.pth":
-            graph["13"]["_meta"]["title"] = upscaler_name
-        graph["10"]["inputs"]["lora_name"] = lora_name
-        graph["10"]["inputs"]["strength_model"] = lora_strength
-        graph["10"]["inputs"]["strength_clip"] = lora_strength
-        graph["17"]["inputs"]["text"] = self.config.ultra_face_positive_prompt
-        graph["18"]["inputs"]["text"] = self.config.ultra_face_negative_prompt
-        graph["21"]["inputs"]["guide_size"] = face_guide_size
-        graph["21"]["inputs"]["max_size"] = face_max_size
-        graph["21"]["inputs"]["bbox_crop_factor"] = 1.6
-        graph["21"]["inputs"]["cfg"] = 5.0
-        graph["25"]["inputs"]["crop_factor"] = 2.0
-        graph["25"]["inputs"]["post_dilation"] = 12
-        graph["26"]["inputs"]["text"] = self.config.ultra_hand_positive_prompt
-        graph["27"]["inputs"]["text"] = self.config.ultra_hand_negative_prompt
-        graph["28"]["inputs"]["guide_size"] = hand_guide_size
-        graph["28"]["inputs"]["max_size"] = hand_max_size
-        graph["28"]["inputs"]["cfg"] = 5.0
-        graph["28"]["inputs"]["noise_mask_feather"] = 8
+
+        resolved_lora = lora_name or self.config.lora_name
+        vae_ref: list[Any] = ["90", 0] if vae_name is not None else ["4", 2]
+        refined_prefix = "emilia/default/02_pag_refined" if pag else "emilia/default/02_refined"
+        finished_prefix = "emilia/default/03_pag_finished_2x" if pag else "emilia/default/03_finished_2x"
+        scale_by = round(float(upscale_factor) / 4.0, 4)
+
+        graph: Dict[str, Any] = {
+            "1": {
+                "class_type": "LoadImage",
+                "inputs": {"image": image_path},
+                "_meta": {"title": "Selected 1152x1728 native artwork"},
+            },
+            "4": {
+                "class_type": "CheckpointLoaderSimple",
+                "inputs": {"ckpt_name": checkpoint_name},
+                "_meta": {"title": "Illustrious XL v0.1" if checkpoint_name == DEFAULT_CHECKPOINT else checkpoint_name},
+            },
+            "10": {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "model": ["4", 0],
+                    "clip": ["4", 1],
+                    "lora_name": resolved_lora,
+                    "strength_model": lora_strength,
+                    "strength_clip": lora_strength,
+                },
+                "_meta": {"title": "Emilia Canonical Outfit LoRA (Stage 2 Detailers)"},
+            },
+            "13": {
+                "class_type": "UpscaleModelLoader",
+                "inputs": {"model_name": upscaler_name},
+                "_meta": {"title": "Anime upscaler / RealESRGAN x4" if upscaler_name == DEFAULT_UPSCALER else upscaler_name},
+            },
+            "14": {
+                "class_type": "ImageUpscaleWithModel",
+                "inputs": {"upscale_model": ["13", 0], "image": ["28", 0]},
+                "_meta": {"title": "Upscale post-detail image"},
+            },
+            "15": {
+                "class_type": "ImageScaleBy",
+                "inputs": {"image": ["14", 0], "upscale_method": "lanczos", "scale_by": scale_by},
+                "_meta": {"title": "Downsample to clean 2x"},
+            },
+            "16": {
+                "class_type": "SaveImage",
+                "inputs": {"images": ["15", 0], "filename_prefix": finished_prefix},
+                "_meta": {"title": "Save complete 2304x3456 artwork"},
+            },
+            "17": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": self.config.face_positive_prompt, "clip": ["10", 1]},
+                "_meta": {"title": "FaceDetailer positive"},
+            },
+            "18": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": self.config.face_negative_prompt, "clip": ["10", 1]},
+                "_meta": {"title": "FaceDetailer negative"},
+            },
+            "20": {
+                "class_type": "UltralyticsDetectorProvider",
+                "inputs": {"model_name": "bbox/face_yolov8n.pt"},
+                "_meta": {"title": "Face detector / YOLOv8n"},
+            },
+            "21": {
+                "class_type": "FaceDetailer",
+                "inputs": {
+                    "image": ["1", 0],
+                    "model": ["10", 0],
+                    "clip": ["10", 1],
+                    "vae": list(vae_ref),
+                    "guide_size": face_guide_size,
+                    "guide_size_for": True,
+                    "max_size": face_max_size,
+                    "seed": (seed + 3) & 0xFFFFFFFFFFFFFFFF,
+                    "steps": face_steps,
+                    "cfg": 5.0,
+                    "sampler_name": "dpmpp_2m",
+                    "scheduler": "karras",
+                    "positive": ["17", 0],
+                    "negative": ["18", 0],
+                    "denoise": face_denoise,
+                    "feather": 12,
+                    "noise_mask": True,
+                    "noise_mask_feather": 0,
+                    "inpaint_model": False,
+                    "tiled_encode": False,
+                    "tiled_decode": False,
+                    "force_inpaint": True,
+                    "bbox_threshold": 0.45,
+                    "bbox_dilation": 12,
+                    "bbox_crop_factor": 1.6,
+                    "sam_detection_hint": "none",
+                    "sam_dilation": 0,
+                    "sam_threshold": 0.93,
+                    "sam_bbox_expansion": 0,
+                    "sam_mask_hint_threshold": 0.7,
+                    "sam_mask_hint_use_negative": "False",
+                    "drop_size": 10,
+                    "bbox_detector": ["20", 0],
+                    "wildcard": "",
+                    "cycle": 1,
+                },
+                "_meta": {"title": "FaceDetailer (768/1024, crop 1.6, denoise 0.28)"},
+            },
+            "24": {
+                "class_type": "UltralyticsDetectorProvider",
+                "inputs": {"model_name": "bbox/hand_yolov8n.pt"},
+                "_meta": {"title": "Hand detector / YOLOv8n"},
+            },
+            "25": {
+                "class_type": "ImpactSimpleDetectorSEGS",
+                "inputs": {
+                    "bbox_detector": ["24", 0],
+                    "image": ["21", 0],
+                    "bbox_threshold": 0.4,
+                    "post_dilation": 12,
+                    "bbox_dilation": 8,
+                    "crop_factor": 2.0,
+                    "drop_size": 5,
+                    "sub_threshold": 0.3,
+                    "sub_dilation": 4,
+                    "sub_bbox_expansion": 8,
+                    "sam_mask_hint_threshold": 0.7,
+                    "sam_model_opt": ["30", 0],
+                },
+                "_meta": {"title": "Detect visible hands with SAM mask refinement"},
+            },
+            "26": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": self.config.hand_positive_prompt, "clip": ["10", 1]},
+                "_meta": {"title": "HandDetailer positive"},
+            },
+            "27": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": self.config.hand_negative_prompt, "clip": ["10", 1]},
+                "_meta": {"title": "HandDetailer negative"},
+            },
+            "28": {
+                "class_type": "DetailerForEach",
+                "inputs": {
+                    "image": ["21", 0],
+                    "segs": ["25", 0],
+                    "model": ["10", 0],
+                    "clip": ["10", 1],
+                    "vae": list(vae_ref),
+                    "guide_size": hand_guide_size,
+                    "guide_size_for": True,
+                    "max_size": hand_max_size,
+                    "seed": (seed + 4) & 0xFFFFFFFFFFFFFFFF,
+                    "steps": hand_steps,
+                    "cfg": 5.0,
+                    "sampler_name": "dpmpp_2m",
+                    "scheduler": "karras",
+                    "positive": ["26", 0],
+                    "negative": ["27", 0],
+                    "denoise": hand_denoise,
+                    "feather": 12,
+                    "noise_mask": True,
+                    "noise_mask_feather": 8,
+                    "inpaint_model": False,
+                    "tiled_encode": False,
+                    "tiled_decode": False,
+                    "force_inpaint": True,
+                    "wildcard": "",
+                    "cycle": 1,
+                },
+                "_meta": {"title": "HandDetailer (SAM + DifferentialDiffusion soft mask, denoise 0.40)"},
+            },
+            "29": {
+                "class_type": "SaveImage",
+                "inputs": {"images": ["28", 0], "filename_prefix": refined_prefix},
+                "_meta": {"title": "Save face and hand refined 1152x1728"},
+            },
+            "30": {
+                "class_type": "SAMLoader",
+                "inputs": {"model_name": "sam_vit_b_01ec64.pth", "device_mode": "AUTO"},
+                "_meta": {"title": "SAM ViT-B hand-mask refinement"},
+            },
+        }
+        if vae_name is not None:
+            graph["90"] = {
+                "class_type": "VAELoader",
+                "inputs": {"vae_name": vae_name},
+                "_meta": {"title": f"External VAE ({vae_name})"},
+            }
+
         refined_image: list[Any] = ["28", 0]
         if garment_region is not None:
             graph["70"] = {
@@ -961,13 +943,16 @@ class EmiliaWorkflowBuilder:
             graph["71"] = {
                 "class_type": "CLIPTextEncode",
                 "inputs": {
-                    "text": self.config.ultra_brooch_positive_prompt if garment_region == "brooch_and_collar" else f"{self.config.ultra_outfit_canonical}, preserve original garment layout, preserve fabric colors and folds, delicate clean anime lineart",
+                    "text": self.config.brooch_positive_prompt if garment_region == "brooch_and_collar" else f"{self.config.outfit_canonical}, preserve original garment layout, preserve fabric colors and folds, delicate clean anime lineart",
                     "clip": deepcopy(graph["26"]["inputs"]["clip"]),
                 },
             }
             graph["72"] = {
                 "class_type": "CLIPTextEncode",
-                "inputs": {"text": self.config.ultra_brooch_negative_prompt if garment_region == "brooch_and_collar" else self.config.ultra_negative_prompt, "clip": deepcopy(graph["27"]["inputs"]["clip"])},
+                "inputs": {
+                    "text": self.config.brooch_negative_prompt if garment_region == "brooch_and_collar" else self.config.negative_prompt,
+                    "clip": deepcopy(graph["27"]["inputs"]["clip"]),
+                },
             }
             garment_inputs = deepcopy(graph["28"]["inputs"])
             garment_inputs.update(
@@ -983,9 +968,8 @@ class EmiliaWorkflowBuilder:
             refined_image = ["73", 0]
             graph["14"]["inputs"]["image"] = refined_image
             graph["29"]["inputs"]["images"] = refined_image
-        if upscaler_name != "RealESRGAN_x4plus_anime_6B.pth":
-            # A selected model need not be 4x. Derive the final canvas from the
-            # refined image instead of assuming its model's enlargement factor.
+
+        if upscaler_name != DEFAULT_UPSCALER:
             graph["85"] = {
                 "class_type": "ImageScaleBy",
                 "inputs": {"image": refined_image, "upscale_method": "lanczos", "scale_by": upscale_factor},
@@ -998,9 +982,8 @@ class EmiliaWorkflowBuilder:
                     "width": ["86", 0], "height": ["86", 1], "crop": "disabled",
                 },
             }
+
         if upscale_blend_strength > 0:
-            # Read actual primary output dimensions: multiplying two scale factors
-            # independently can round differently on arbitrary source dimensions.
             graph["80"] = {"class_type": "GetImageSize", "inputs": {"image": ["15", 0]}}
             blend_source = refined_image
             if secondary_upscaler_name is not None:
@@ -1029,10 +1012,9 @@ class EmiliaWorkflowBuilder:
                 "_meta": {"title": "Experimental dimension-matched upscaler blend"},
             }
             graph["16"]["inputs"]["images"] = ["82", 0]
-        if not pag:
-            graph["29"]["inputs"]["filename_prefix"] = "emilia/ultra/02_refined"
-            graph["16"]["inputs"]["filename_prefix"] = "emilia/ultra/03_finished_2x"
+
         return graph
+
     def sync_visual_workflow(self, api_graph: Dict[str, Any], visual_template_path: Path) -> Dict[str, Any]:
         """Synchronizes API graph values into a visual template."""
         visual = json.loads(visual_template_path.read_text(encoding="utf-8"))
@@ -1051,16 +1033,9 @@ class EmiliaWorkflowBuilder:
     def _canonical_builds(self) -> Dict[str, Any]:
         """Tracked canonical graph file -> the default builder call that must reproduce it exactly."""
         return {
-            "emilia_ipadapter_highres_production.api.json": lambda: self.build_highres_native(seed=20261027, pag=False),
-            "emilia_ipadapter_highres_upscale.api.json": lambda: self.build_highres_finish(
-                image_path="emilia_quality_selected_native.png", seed=20261027, pag=False
-            ),
-            "emilia_eye_repair.api.json": lambda: self.build_eye_repair(
-                image_path="emilia_eye_repair_source.png", seed=20260936
-            ),
-            "emilia_ultra_multiscale_native.api.json": lambda: self.build_ultra_native(seed=20261027, pag=False),
-            "emilia_ultra_multiscale_finish.api.json": lambda: self.build_ultra_finish(
-                image_path="emilia_ultra_selected_base.png", seed=20261027, pag=False
+            "emilia_native.api.json": lambda: self.build_native(seed=20261027, pag=False),
+            "emilia_finish.api.json": lambda: self.build_finish(
+                image_path="emilia_selected_native.png", seed=20261027, pag=False
             ),
         }
 
@@ -1073,11 +1048,7 @@ class EmiliaWorkflowBuilder:
         return parity
 
     def audit_workflow_directory(self) -> Dict[str, list[str]]:
-        """Classify the JSON files in workflows/api and workflows/reports.
-
-        Canonical graphs are the ones a default builder call must reproduce; every
-        other ``.api.json`` is a template input or a historical experiment.
-        """
+        """Classify the JSON files in workflows/api (and archive/) plus workflows/reports."""
         canonical = set(self._canonical_builds())
         results: Dict[str, list[str]] = {
             "canonical_workflows": [],
@@ -1085,6 +1056,9 @@ class EmiliaWorkflowBuilder:
             "experiment_reports": [],
         }
         search_dirs = [self.config.workflows_dir]
+        archive_dir = self.config.workflows_dir / "archive"
+        if archive_dir.is_dir():
+            search_dirs.append(archive_dir)
         reports_dir = self.config.root_dir / "workflows" / "reports"
         if reports_dir.is_dir() and reports_dir not in search_dirs:
             search_dirs.append(reports_dir)
@@ -1093,16 +1067,16 @@ class EmiliaWorkflowBuilder:
             if d is None or not d.is_dir():
                 continue
             for p in sorted(d.glob("*.json")):
-                name = p.name
-                if name in seen:
+                rel_key = f"archive/{p.name}" if d == archive_dir else p.name
+                if rel_key in seen:
                     continue
-                seen.add(name)
-                if name in canonical:
-                    results["canonical_workflows"].append(name)
-                elif name.endswith(".api.json"):
-                    results["historical_workflows"].append(name)
-                elif any(sub in name for sub in ["report", "test", "experiment", "evaluation", "run"]):
-                    results["experiment_reports"].append(name)
+                seen.add(rel_key)
+                if d == self.config.workflows_dir and p.name in canonical:
+                    results["canonical_workflows"].append(p.name)
+                elif p.name.endswith(".api.json"):
+                    results["historical_workflows"].append(rel_key)
+                elif any(sub in p.name for sub in ["report", "test", "experiment", "evaluation", "run"]):
+                    results["experiment_reports"].append(p.name)
                 else:
-                    results["historical_workflows"].append(name)
+                    results["historical_workflows"].append(rel_key)
         return results

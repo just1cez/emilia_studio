@@ -2,36 +2,32 @@
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import os
 import subprocess
 import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
-from pathlib import Path
 from typing import Any
 
 from .config import (
-    DEFAULT_HIGHRES_NEGATIVE_PROMPT,
-    DEFAULT_ULTRA_NEGATIVE_PROMPT,
+    DEFAULT_NEGATIVE_PROMPT,
     EMILIA_ALIASES,
-    EMILIA_CANONICAL,
-    EMILIA_OUTFIT_MODES,
+    EMILIA_ANGLE_SPECS,
     EMILIA_COMPANION_TAGS,
     EMILIA_MAGIC_TAGS,
-    EMILIA_ANGLE_SPECS,
-    QUALITY_TAGS,
+    EMILIA_OUTFIT_MODES,
+    FRAMING_LEADS,
     STYLE_HINTS,
-    ULTRA_EMILIA_OUTFIT_CANONICAL,
-    ULTRA_FRAMING_LEADS,
     StudioConfig,
     drop_unrequested_posture_negatives,
     load_config,
 )
 
 _IDEA_TAG_MEM_CACHE: dict[str, str] = {}
+
 
 class BridgeError(RuntimeError):
     """An expected bridge or local-service failure."""
@@ -50,7 +46,7 @@ class CompiledPromptSpec:
     framing: str = "full_body"
     recommended_width: int = 1152
     recommended_height: int = 1728
-    recommended_ipadapter_weight: float = 0.40
+    recommended_ipadapter_weight: float = 0.18
     recommended_pag: bool = False
     model_used: str = "qwen3.5:9b"
 
@@ -144,7 +140,7 @@ def deduplicate_tags(prompt: str) -> str:
 
 
 def outfit_stage_options(outfit: str, framing: str, angle: str) -> tuple[float, dict[str, Any], dict[str, Any]]:
-    """Ultra routing for an outfit: face IPAdapter weight, Stage 1 options, Stage 2 options."""
+    """Stage routing for an outfit: face IPAdapter weight, Stage 1 options, Stage 2 options."""
     spec = EMILIA_OUTFIT_MODES[outfit]
     native_options = {
         "framing": framing,
@@ -225,36 +221,51 @@ class OllamaPromptCompiler:
         return tags
 
     def infer_composition_hints(
-        self, idea: str, tags: str, *, ultra_mode: bool = False, outfit: str = "royal"
+        self, idea: str, tags: str, *, outfit: str = "royal"
     ) -> tuple[str, float]:
         """Infer framing (portrait/upper_body/full_body) and optimal IPAdapter face weight."""
         combined = f"{idea} {tags}".casefold()
         outfit_ipa = float(EMILIA_OUTFIT_MODES.get(outfit, {}).get("ipadapter_weight", 0.18))
         if any(k in combined for k in ("特写", "头像", "面部", "close-up", "portrait", "face focus")):
-            return "portrait", (max(0.20, outfit_ipa) if ultra_mode else 0.50)
+            return "portrait", max(0.20, outfit_ipa)
         if any(k in combined for k in ("半身", "腰部以上", "upper body", "cowboy shot", "medium shot")):
-            return "upper_body", (outfit_ipa if ultra_mode else 0.45)
-        return "full_body", (outfit_ipa if ultra_mode else 0.40)
+            return "upper_body", outfit_ipa
+        return "full_body", outfit_ipa
 
-    def build_emilia_ultra_prompt(
-        self, scene_and_pose_tags: str, framing: str = "full_body", *,
-        outfit: str = "royal", companion: str = "none", magic: str = "none", angle: str = "auto",
+    def build_emilia_prompt(
+        self,
+        scene_and_pose_tags: str,
+        framing: str = "full_body",
+        *,
+        outfit: str = "royal",
+        companion: str = "none",
+        magic: str = "none",
+        angle: str = "auto",
     ) -> str:
         """Compose Emilia identity and explicit creative controls without contradictory framing."""
-        if framing not in ULTRA_FRAMING_LEADS:
+        if framing not in FRAMING_LEADS:
             raise ValueError(f"Unknown framing: {framing}")
-        for value, registry in ((outfit, EMILIA_OUTFIT_MODES), (companion, EMILIA_COMPANION_TAGS), (magic, EMILIA_MAGIC_TAGS), (angle, EMILIA_ANGLE_SPECS)):
+        for value, registry in (
+            (outfit, EMILIA_OUTFIT_MODES),
+            (companion, EMILIA_COMPANION_TAGS),
+            (magic, EMILIA_MAGIC_TAGS),
+            (angle, EMILIA_ANGLE_SPECS),
+        ):
             if value not in registry:
                 raise ValueError(f"Unknown creative option: {value}")
-        identity = self.config.ultra_outfit_canonical if outfit == 'royal' else EMILIA_OUTFIT_MODES[outfit]['positive']
-        if framing == 'portrait':
-            identity = ', '.join(tag.strip() for tag in identity.split(',') if not any(word in tag for word in ('skirt', 'stockings', 'boots', 'thighs', 'zettai', 'coattails', 'legs')))
-        framing_lead = ULTRA_FRAMING_LEADS[framing]
+        identity = self.config.outfit_canonical if outfit == "royal" else EMILIA_OUTFIT_MODES[outfit]["positive"]
+        if framing == "portrait":
+            identity = ", ".join(
+                tag.strip()
+                for tag in identity.split(",")
+                if not any(word in tag for word in ("skirt", "stockings", "boots", "thighs", "zettai", "coattails", "legs"))
+            )
+        framing_lead = FRAMING_LEADS[framing]
         if outfit == "nightgown" and framing == "full_body":
             framing_lead = "full body, entire figure visible, generous headroom, natural proportions"
         elif outfit not in ("royal", "sanctuary") and framing == "upper_body":
             framing_lead = "upper body, cowboy shot, generous headroom above head, entire head, waist, and upper dress visible in frame"
-        subject = '1girl, solo' if companion == 'none' else '1girl, one human girl with one small cat spirit companion'
+        subject = "1girl, solo" if companion == "none" else "1girl, one human girl with one small cat spirit companion"
         return deduplicate_tags(
             f"masterpiece, best quality, absurdres, anime key visual, {subject}, {framing_lead}, "
             f"{EMILIA_ANGLE_SPECS[angle]['tags']}, slender, slim figure, "
@@ -263,25 +274,29 @@ class OllamaPromptCompiler:
             "delicate clean lineart, layered anime cel shading, luminous natural lighting"
         )
 
-    def build_emilia_ultra_negative(
-        self, *, outfit: str = 'royal', framing: str = 'full_body', scene_and_pose_tags: str | None = None,
+    def build_emilia_negative(
+        self,
+        *,
+        outfit: str = "royal",
+        framing: str = "full_body",
+        scene_and_pose_tags: str | None = None,
     ) -> str:
-        """Ultra negative for an outfit and framing; ``scene_and_pose_tags`` gates the posture bans."""
-        if outfit not in EMILIA_OUTFIT_MODES or framing not in ULTRA_FRAMING_LEADS:
-            raise ValueError('Unknown outfit or framing')
+        """Negative prompt for an outfit and framing; ``scene_and_pose_tags`` gates posture bans."""
+        if outfit not in EMILIA_OUTFIT_MODES or framing not in FRAMING_LEADS:
+            raise ValueError("Unknown outfit or framing")
         spec = EMILIA_OUTFIT_MODES[outfit]
-        negative = drop_unrequested_posture_negatives(self.config.ultra_negative_prompt, scene_and_pose_tags)
+        negative = drop_unrequested_posture_negatives(self.config.negative_prompt, scene_and_pose_tags)
         remove_set = {
             t.strip().casefold()
-            for chunk in spec['negative_remove']
-            for t in chunk.split(',')
+            for chunk in spec["negative_remove"]
+            for t in chunk.split(",")
             if t.strip()
         }
-        if framing != 'full_body':
-            remove_set.update({'cropped feet', 'feet out of frame'})
-        filtered_neg = ', '.join(
+        if framing != "full_body":
+            remove_set.update({"cropped feet", "feet out of frame"})
+        filtered_neg = ", ".join(
             tag.strip()
-            for tag in negative.split(',')
+            for tag in negative.split(",")
             if tag.strip() and tag.strip().casefold() not in remove_set
         )
         return deduplicate_tags(f"{filtered_neg}, {spec['negative_add']}")
@@ -290,8 +305,6 @@ class OllamaPromptCompiler:
         self,
         idea: str,
         style: str = "anime",
-        highres_quality_mode: bool = True,
-        ultra_mode: bool = True,
         *,
         outfit: str = "royal",
         companion: str = "none",
@@ -394,43 +407,25 @@ class OllamaPromptCompiler:
                         os.replace(tmp_cache, cache_file)
                     except OSError:
                         pass
+
         emilia_flag = is_emilia_request(idea, self.config.emilia_aliases)
-        framing, ipa_weight = self.infer_composition_hints(
-            idea, raw_tags, ultra_mode=(highres_quality_mode and ultra_mode), outfit=outfit
-        )
+        framing, ipa_weight = self.infer_composition_hints(idea, raw_tags, outfit=outfit)
         if not emilia_flag:
             ipa_weight = 0.0
 
         if emilia_flag:
-            if highres_quality_mode and ultra_mode:
-                combined = self.build_emilia_ultra_prompt(
-                    raw_tags,
-                    framing=framing,
-                    outfit=outfit,
-                    companion=companion,
-                    magic=magic,
-                    angle=angle,
-                )
-                neg_prompt = self.build_emilia_ultra_negative(outfit=outfit, framing=framing, scene_and_pose_tags=raw_tags)
-            elif highres_quality_mode:
-                highres_identity = (
-                    r"masterpiece, best quality, anime illustration, emilia \(re:zero\), 1girl, solo, "
-                    "silver-white long hair, crown braid, straight bangs, matching violet eyes, "
-                    "pointed elf ears, white flower hair ornament, x-shaped hair clip, purple ribbons, "
-                    "white and lavender dress with purple trim, green gemstone brooch, detached bell sleeves"
-                )
-                combined = deduplicate_tags(f"{highres_identity}, {raw_tags}, {self.config.quality_tags}")
-                neg_prompt = self.config.base_negative_prompt
-            else:
-                combined = deduplicate_tags(f"{self.config.emilia_canonical}, {raw_tags}")
-                combined = f"{combined}, {self.config.quality_tags}"
-                neg_prompt = DEFAULT_HIGHRES_NEGATIVE_PROMPT
+            combined = self.build_emilia_prompt(
+                raw_tags,
+                framing=framing,
+                outfit=outfit,
+                companion=companion,
+                magic=magic,
+                angle=angle,
+            )
+            neg_prompt = self.build_emilia_negative(outfit=outfit, framing=framing, scene_and_pose_tags=raw_tags)
         else:
             combined = f"{deduplicate_tags(raw_tags)}, {self.config.quality_tags}"
-            base_neg = (
-                drop_unrequested_posture_negatives(DEFAULT_ULTRA_NEGATIVE_PROMPT, raw_tags)
-                if ultra_mode else DEFAULT_HIGHRES_NEGATIVE_PROMPT
-            )
+            base_neg = drop_unrequested_posture_negatives(DEFAULT_NEGATIVE_PROMPT, raw_tags)
             emilia_specific_bans = {
                 "hood", "hooded cloak", "white cloak", "fur hood", "cape hood",
                 "purple bodysuit", "bodysuit", "solid purple corset", "dark purple apron",
@@ -452,8 +447,8 @@ class OllamaPromptCompiler:
             positive_prompt=combined,
             negative_prompt=neg_prompt,
             framing=framing,
-            recommended_width=1152 if highres_quality_mode else 832,
-            recommended_height=1728 if highres_quality_mode else 1216,
+            recommended_width=1152,
+            recommended_height=1728,
             recommended_ipadapter_weight=ipa_weight,
             recommended_pag=False,
             model_used=self.config.ollama_model,

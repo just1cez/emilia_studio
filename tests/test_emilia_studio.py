@@ -32,7 +32,7 @@ from emilia_studio.config import StudioConfig, load_config
 from emilia_studio.engine import EmiliaRenderEngine
 from emilia_studio.inspector import QualityInspector
 from emilia_studio.ledger import ExperimentLedger
-from emilia_studio.workflows import EmiliaWorkflowBuilder, _PARSED_WORKFLOW_CACHE
+from emilia_studio.workflows import EmiliaWorkflowBuilder
 
 
 def test_config_loading_and_paths() -> None:
@@ -42,6 +42,7 @@ def test_config_loading_and_paths() -> None:
     assert cfg.visual_workflows_dir.is_dir()
     assert cfg.comfy_port == 8188
     assert cfg.quality_port == 8199
+
 
 def test_workflow_dsl_exact_parity_with_production_jsons(tmp_path: Path) -> None:
     # Graphs depend only on arguments and configuration, never on installed model files:
@@ -55,34 +56,31 @@ def test_workflow_dsl_exact_parity_with_production_jsons(tmp_path: Path) -> None
     )
     builder = EmiliaWorkflowBuilder(cfg)
     assert builder.canonical_parity() == {
-        "emilia_ipadapter_highres_production.api.json": True,
-        "emilia_ipadapter_highres_upscale.api.json": True,
-        "emilia_eye_repair.api.json": True,
-        "emilia_ultra_multiscale_native.api.json": True,
-        "emilia_ultra_multiscale_finish.api.json": True,
+        "emilia_native.api.json": True,
+        "emilia_finish.api.json": True,
     }
 
     # A configuration that changes a default must be reported as drift, not hidden.
     drifted = EmiliaWorkflowBuilder(StudioConfig(
         root_dir=ROOT, app_dir=tmp_path / "empty_app", workflows_dir=defaults.workflows_dir,
-        visual_workflows_dir=defaults.visual_workflows_dir, ultra_lora_name="another-lora.safetensors",
+        visual_workflows_dir=defaults.visual_workflows_dir, lora_name="another-lora.safetensors",
     )).canonical_parity()
-    assert drifted["emilia_ultra_multiscale_native.api.json"] is False
-    assert drifted["emilia_ipadapter_highres_production.api.json"] is True
+    assert drifted["emilia_native.api.json"] is False
+    assert drifted["emilia_finish.api.json"] is False
 
-    # HighRes Native PAG injection
-    built_pag = builder.build_highres_native(seed=20261027, pag=True)
+    # Native PAG injection
+    built_pag = builder.build_native(seed=20261027, pag=True)
     assert "60" in built_pag
     assert built_pag["60"]["class_type"] == "PerturbedAttentionGuidance"
-    assert built_pag["60"]["inputs"] == {"model": ["42", 0], "scale": 1.0}
-    assert built_pag["3"]["inputs"]["model"] == ["60", 0]
-    assert built_pag["9"]["inputs"]["filename_prefix"] == "emilia/community/quality_pag_native"
+    assert built_pag["60"]["inputs"] == {"model": ["44", 0], "scale": 0.8}
+    assert built_pag["46"]["inputs"]["model"] == ["60", 0]
+    assert built_pag["9"]["inputs"]["filename_prefix"] == "emilia/default/01_pag_base"
 
 
 def test_visual_workflow_sync_zero_drift() -> None:
     cfg = load_config()
     builder = EmiliaWorkflowBuilder(cfg)
-    api_graph = builder.build_highres_finish(
+    api_graph = builder.build_finish(
         image_path="custom_native.png",
         seed=123456,
         face_denoise=0.25,
@@ -96,7 +94,7 @@ def test_visual_workflow_sync_zero_drift() -> None:
     assert nodes_by_id["21"]["widgets_values_named"]["noise_mask_feather"] == 0
     assert nodes_by_id["28"]["widgets_values_named"]["seed"] == 123456 + 4
     assert nodes_by_id["28"]["widgets_values_named"]["denoise"] == 0.28
-    assert nodes_by_id["28"]["widgets_values_named"]["noise_mask_feather"] == 0
+    assert nodes_by_id["28"]["widgets_values_named"]["noise_mask_feather"] == 8
 
 
 def test_runtime_patches_plugin_idempotence() -> None:
@@ -168,11 +166,11 @@ def test_compiler_prompt_cleaning_and_routing() -> None:
     compiler = OllamaPromptCompiler()
     framing_p, weight_p = compiler.infer_composition_hints("爱蜜莉雅面部特写头像", "close-up, portrait")
     assert framing_p == "portrait"
-    assert weight_p == 0.50
+    assert weight_p == 0.20
 
     framing_f, weight_f = compiler.infer_composition_hints("爱蜜莉雅全身站在花园小径", "full body, garden")
     assert framing_f == "full_body"
-    assert weight_f == 0.40
+    assert weight_f == 0.18
 
 
 def test_sqlite_ledger_ingestion_and_round_comparison(tmp_path: Path) -> None:
@@ -289,13 +287,17 @@ def test_engine_local_output_zero_copy_ref_resolution(tmp_path: Path) -> None:
     assert engine._resolve_local_load_image_ref(in_file) == "official_face_center_clean.png"
 
 
-def test_workflow_cache_and_upscale_factor() -> None:
+def test_finish_upscale_factor_and_default_external_vae() -> None:
     builder = EmiliaWorkflowBuilder(load_config())
-    g_default = builder.build_highres_finish("test.png", seed=20261027, upscale_factor=2.0)
+    g_default = builder.build_finish("test.png", seed=20261027, upscale_factor=2.0)
     assert g_default["15"]["inputs"]["scale_by"] == 0.5
-    g_custom = builder.build_highres_finish("test.png", seed=20261027, upscale_factor=3.0)
+    assert g_default["90"]["class_type"] == "VAELoader"
+    assert g_default["90"]["inputs"]["vae_name"] == "sdxl-vae-fp16-fix.safetensors"
+    assert g_default["21"]["inputs"]["vae"] == ["90", 0]
+    g_custom = builder.build_finish("test.png", seed=20261027, upscale_factor=3.0, vae_name=None)
     assert g_custom["15"]["inputs"]["scale_by"] == 0.75
-    assert len(_PARSED_WORKFLOW_CACHE) >= 1
+    assert "90" not in g_custom
+    assert g_custom["21"]["inputs"]["vae"] == ["4", 2]
 
 
 def test_lanczos_and_sigma_cache_bit_exact() -> None:
@@ -457,24 +459,24 @@ def test_compiler_prompt_cache_and_external_vae_injection(tmp_path: Path, monkey
 
     comp_mod._IDEA_TAG_MEM_CACHE.clear()
     monkeypatch.setattr(comp_mod, "http_json", fake_http_json)
-    spec1 = compiler.compile_idea("爱蜜莉雅站在玫瑰花园微笑", style="anime", ultra_mode=True)
+    spec1 = compiler.compile_idea("爱蜜莉雅站在玫瑰花园微笑", style="anime")
     assert len(calls) == 1
     assert calls[0]["body"]["options"]["num_gpu"] == 0
     assert 2 <= calls[0]["body"]["options"]["num_thread"] <= 10
 
     # Second call hits memory cache without HTTP roundtrip
-    spec2 = compiler.compile_idea("爱蜜莉雅站在玫瑰花园微笑", style="anime", ultra_mode=True)
+    spec2 = compiler.compile_idea("爱蜜莉雅站在玫瑰花园微笑", style="anime")
     assert len(calls) == 1
     assert spec2.positive_prompt == spec1.positive_prompt
 
     # Clear memory cache and verify disk cache reload
     comp_mod._IDEA_TAG_MEM_CACHE.clear()
-    spec3 = compiler.compile_idea("爱蜜莉雅站在玫瑰花园微笑", style="anime", ultra_mode=True)
+    spec3 = compiler.compile_idea("爱蜜莉雅站在玫瑰花园微笑", style="anime")
     assert len(calls) == 1
     assert spec3.scene_and_pose_tags == spec1.scene_and_pose_tags
 
     builder = EmiliaWorkflowBuilder(load_config())
-    g = builder.build_highres_native(seed=20261027)
+    g = builder.build_native(seed=20261027, vae_name=None)
     EmiliaWorkflowBuilder.inject_external_vae(g, "sdxl-vae-fp16-fix.safetensors")
     assert g["90"]["class_type"] == "VAELoader"
     assert g["90"]["inputs"]["vae_name"] == "sdxl-vae-fp16-fix.safetensors"

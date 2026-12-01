@@ -1,10 +1,10 @@
-# Emilia Studio (v2.1.0)
+# Emilia Studio (v3.0.0)
 
 <div align="center">
 
 **简体中文 | [English](README.en.md)**
 
-*面向 8 GiB 显存显卡的 Illustrious-XL 角色插画管线：声明式工作流构建器、双进程隔离渲染、纯 CPU 质检门禁与 SQLite 实验账本。*
+*面向 8 GiB 显存显卡的 Illustrious-XL 角色插画管线：单轨声明式工作流构建器、双进程隔离渲染、纯 CPU 质检门禁与 SQLite 实验账本。*
 
 </div>
 
@@ -20,21 +20,17 @@ Emilia Studio 在 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 之上编排�
 
 ---
 
-## 两个渲染档位
+## 唯一默认管线
 
-| | `quality`（基准档） | `ultra`（创作档） |
-| :--- | :--- | :--- |
-| 默认用于 | `render`、`benchmark`、`render-emilia-quality.ps1` | `batch`、`idea`、`ollama_comfyui_bridge.py` |
-| Stage 1 | 单遍 `1152×1728`，36 步 `dpmpp_2m_sde`/`karras`，CFG 5.5 | Pass 1 `832×1216`，28 步 `dpmpp_2m_sde`/`beta`，CFG 4.5，`RescaleCFG 0.75` → 分块 VAE + Lanczos → Pass 2 `1152×1728`，18 步 `dpmpp_2m`/`beta`，denoise 0.40 |
-| LoRA | `emilia-re-zero-re` 0.80 | `Emilia_Rezero_Q-000005` Pass 1 0.25 / Pass 2 0（纯底模） / Stage 2 0.25 |
-| IPAdapter | Plus Face 0.40，`linear`，`K+V`，0–0.75 | Plus Face 0.18（单图顶部裁剪），`ease in-out`，`V only`，0.15–0.50；全身/半身另加躯干软掩码 Plus 服装参考 0.35 |
-| Stage 2 | FaceDetailer 640/896，denoise 0.22；手部 SAM 512/768，0.24 | FaceDetailer 768/1024、裁剪 1.6×，0.28；手部 SAM 裁剪 2.0×、512/1024，0.40，软掩码（`noise_mask_feather 8` 启用 DifferentialDiffusion，掩码外扩 12 px） |
-| 输出 | RealESRGAN anime 6B 4× → Lanczos 0.5× = `2304×3456` | 同左 |
-| 用途 | 固定种子逐像素复现基线（哈希见下） | 场景预设、5 套服装、视角、帕克、冰魔法 |
+`render`、`batch`、`idea`、`render-emilia-quality.ps1` 与 `ollama_comfyui_bridge.py` 统一走同一套最高画质多尺度管线（不再区分 `quality`/`ultra` 档位）：
 
-`--fast`（两档均可）：FP16 RealESRGAN + `sdxl-vae-fp16-fix` + 单遍分块 VAE；`quality` 原生 32 步，`ultra` Pass 1 24 步，手部 16 步。像素不再与基线一致。
-
-`--preview`：ByteDance 官方 [SDXL-Lightning](https://huggingface.co/ByteDance/SDXL-Lightning) 8 步独立 UNet，`832×1216`，Euler/`sgm_uniform`/CFG 1，只借用检查点的 CLIP/VAE，不加载 LoRA、IPAdapter 和 Stage 2。它是纯文本构图草稿，不保证人物身份，CFG 1 下负面提示无效。
+| 阶段 | 配置 |
+| :--- | :--- |
+| Stage 1 原生 | Pass 1 `832×1216`，28 步 `dpmpp_2m_sde`/`beta`，CFG 4.5，`RescaleCFG 0.75` → 单遍 `sdxl-vae-fp16-fix` 分块 VAE + 居中裁切 Lanczos → Pass 2 `1152×1728`，18 步 `dpmpp_2m`/`beta`，denoise 0.40 |
+| LoRA | `Emilia_Rezero_Q-000005`（Pass 1 `0.25` / Pass 2 `0` 纯底模 / Stage 2 `0.25`；非官设服装自动解耦为 `0.0 → 0.28`） |
+| IPAdapter | Plus Face `0.18`（单图顶部裁剪），`ease in-out`，`V only`，`0.15–0.50`；全身/半身另加躯干软掩码 Plus 服装参考 `0.35` |
+| Stage 2 精修与超分 | FaceDetailer `768/1024`、裁剪 `1.6×`、`denoise 0.28`；手部 SAM 裁剪 `2.0×`、`512/1024`、`denoise 0.40` 软掩码（`noise_mask_feather 8` 启用 DifferentialDiffusion，掩码外扩 `12 px`）；FP16 `channels_last` RealESRGAN anime 6B `4×` → Lanczos `0.5×` = `2304×3456` |
+| 创作控制 | 6 个内置场景预设、5 套服装、6 种视角、帕克同行、冰魔法、中文自然语言直出 |
 
 ---
 
@@ -104,24 +100,20 @@ emilia doctor            # commit、补丁、依赖版本漂移与模型
 ### 2. 渲染
 
 ```powershell
-# 创作档：内置场景 + 自动门禁
-emilia render --profile ultra --preset rose-garden --auto-gate
+# 内置场景 + 自动门禁
+emilia render --preset rose-garden --auto-gate
 
 # 服装 / 视角 / 帕克 / 冰魔法
-emilia render --profile ultra --preset moonlit-balcony --outfit nightgown --angle three-quarter --puck --magic ice --auto-gate
+emilia render --preset moonlit-balcony --outfit nightgown --angle three-quarter --puck --magic ice --auto-gate
 
 # 中文创意经 Ollama 纯 CPU 编译后渲染
 emilia idea "爱蜜莉雅站在飘雪的月光庭院里微笑，双手轻捧冰晶花" --outfit cloak --magic blizzard --auto-gate
 
 # 批量：所有种子共用一个 Stage 1 和一个 Stage 2 进程
-emilia batch --profile ultra --preset rose-garden --seed 20261027 --count 4 --auto-gate
+emilia batch --preset rose-garden --seed 20261027 --count 4 --auto-gate
 
 # 基准复现（与下方哈希逐像素一致）
-.\render-emilia-quality.ps1 -Seed 20261027 -Profile quality
-
-# 加速 / 构图草稿
-emilia render --profile quality --seed 20261027 --fast
-emilia pull sdxl-lightning-8step-unet; emilia render --profile ultra --preset rose-garden --preview
+.\render-emilia-quality.ps1 -Seed 20261027
 ```
 
 退出码：`0` 成功；`2` 质检拒绝（批量中任一种子被拒亦然）；`1` 执行失败；`130` 用户中断。
@@ -129,12 +121,12 @@ emilia pull sdxl-lightning-8step-unet; emilia render --profile ultra --preset ro
 ### 3. 检查与归档
 
 ```powershell
-emilia inspect app/output/emilia/ultra/03_finished_2x_00015_.png --stage final --require-full-body-pose
+emilia inspect app/output/emilia/default/03_finished_2x_00001_.png --stage final --require-full-body-pose
 emilia compare <a.png|a.run.json> <b.png|b.run.json> [--json]
 emilia gallery --limit 10 [--open 1]
 emilia export ./deliverables [--image <png|run.json>]
 emilia ledger stats | recent | compare --round-a 1 --round-b 5 | ingest --refresh
-emilia benchmark --limit 10 [--run --profile quality --seed 20261027]
+emilia benchmark --limit 10 [--run --seed 20261027]
 emilia clean --older-than-hours 1 [--dry-run]     # 正在运行的渲染目录持有文件锁，永不删除
 ```
 
@@ -146,13 +138,13 @@ emilia clean --older-than-hours 1 [--dry-run]     # 正在运行的渲染目录�
 
 | 子命令 | 说明 |
 | :--- | :--- |
-| `render` | 单种子双阶段渲染（默认 `quality`）。`--seed` 缺省取预设种子或 `20261027` |
-| `batch` | 多种子（默认 `ultra`）。`--seeds A B C` 或 `--seed S --count N`（默认 2） |
-| `idea` | 中文创意 → Ollama → 渲染（默认 `ultra`，随机种子）。`--style anime\|illustration\|cinematic` |
+| `render` | 单种子双阶段渲染。`--seed` 缺省取预设种子或 `20261027` |
+| `batch` | 多种子渲染。`--seeds A B C` 或 `--seed S --count N`（默认 2） |
+| `idea` | 中文创意 → Ollama → 渲染（随机种子）。`--style anime\|illustration\|cinematic` |
 | `inspect` | 单图 CPU 质检。`--stage native\|final`、`--framing`、`--require-full-body-pose` |
 | `compare` / `gallery` / `export` | 双图对比；最近输出列表；打包导出（含原生图、回执、嵌入工作流） |
 | `ledger` / `benchmark` | `ingest\|stats\|recent\|compare`；历史耗时汇总或一次实测 |
-| `workflows` | 校验 5 个默认构建调用与规范图逐键一致（漂移退出 `2`）；`--sync-visual` 重写 GUI 工作流 |
+| `workflows` | 校验 2 个默认构建调用与规范图逐键一致（漂移退出 `2`）；`--sync-visual` 重写 GUI 精修工作流 |
 | `setup` / `doctor` / `pull` | 清单校验与 `--sync`；环境体检；模型下载 |
 | `config init\|show\|set\|path` | TOML 配置。`set` 支持路径键与 `comfy_host`、`comfy_port`、`quality_port`、`ollama_base`、`ollama_model` |
 | `presets` / `outfits` | 6 个场景预设；5 套服装（`--framing` 预览提示词） |
@@ -162,22 +154,16 @@ emilia clean --older-than-hours 1 [--dry-run]     # 正在运行的渲染目录�
 
 | 参数 | 说明 |
 | :--- | :--- |
-| `--profile quality\|ultra` | 档位 |
 | `--preset NAME` / `--prompt TEXT` | 场景预设或自定义正面提示词（二选一；`idea` 无此二项） |
 | `--auto-gate` / `--max-retries N` | 开启门禁、自动换种子与修眼；重试上限默认 2 |
-| `--pag` | `PerturbedAttentionGuidance`，`quality` 尺度 1.0、`ultra` 0.8；每步多一次 UNet 前向 |
+| `--pag` | `PerturbedAttentionGuidance`（尺度 `0.8`；每步多一次 UNet 前向） |
 | `--port N` | Stage 服务端口（默认配置中的 `quality_port` 8199） |
 | `--steps` / `--face-steps` / `--hand-steps` | 步数覆盖 |
-| `--fast` / `--fp16-upscaler` / `--fp16-vae` / `--fast-tiled-vae` | 加速（非像素一致）；FP16 超分以 channels_last 运行 |
 | `--guidance-interval [SIGMA]` | Stage 1 在 sigma ≤ SIGMA（默认 0.35）后只算正向条件、跳过 CFG；采样约快 1.3 倍，像素改变 |
-| `--resident-vram` | 各 Stage 改用 `--disable-dynamic-vram --reserve-vram 0.1`：quality 采样约快 2 倍，但模型加载变慢（单张实测端到端更慢），Windows 提交内存峰值约高 8 GB；像素改变 |
-| `--preview` | Lightning 8 步纯文本草稿；与 `--fast`、`--pag`、`--guidance-interval`、Stage 2 参数互斥 |
-| `--outfit` `--angle` `--puck` `--magic` | 仅 `ultra`：`royal\|cloak\|frozen-bond\|sanctuary\|nightgown`；`auto\|front\|three-quarter\|side\|high-angle\|low-angle`；`none\|ice\|blizzard` |
-| `--reference-mode single\|paired` | 仅 `ultra`：单张或正脸 + 3/4 脸平均嵌入 |
-| `--hires-bridge lanczos\|anime` | 仅 `ultra`：Pass 1→2 像素桥 |
-| `--checkpoint` `--garment-region` `--upscaler` `--secondary-upscaler` `--upscale-blend` | 仅 `ultra`：检查点覆盖；胸针/躯干/全服装几何先验精修；主/副超分与混合比 |
-
-`render` 与 `batch` 在 `quality` 档收到创意/ultra 参数时直接报错。
+| `--outfit` `--angle` `--puck` `--magic` | `royal\|cloak\|frozen-bond\|sanctuary\|nightgown`；`auto\|front\|three-quarter\|side\|high-angle\|low-angle`；`none\|ice\|blizzard` |
+| `--reference-mode single\|paired` | 单张顶部裁剪脸部参考，或正脸 + 3/4 脸平均嵌入 |
+| `--hires-bridge lanczos\|anime` | Pass 1→2 像素桥 |
+| `--checkpoint` `--garment-region` `--upscaler` `--secondary-upscaler` `--upscale-blend` | 检查点覆盖；胸针/躯干/全服装几何先验精修；主/副超分与混合比 |
 
 ---
 
@@ -189,7 +175,7 @@ emilia clean --older-than-hours 1 [--dry-run]     # 正在运行的渲染目录�
 | :--- | :--- |
 | `[paths]` | `root_dir` `app_dir` `output_dir` `temp_dir` `workflows_dir` `visual_workflows_dir` `conda_python` `ollama_exe` `resources_dir` |
 | `[services]` | `comfy_host` `comfy_port` `quality_port` `ollama_base` `ollama_model` `stage_timeout_s` `stall_timeout_s`（≤0 关闭对应期限） |
-| `[models]` | `ultra_lora_name`（缺失即报错，不回退） |
+| `[models]` | `lora_name`（兼容旧键 `ultra_lora_name`；缺失即报错，不回退） |
 
 ---
 
@@ -197,10 +183,9 @@ emilia clean --older-than-hours 1 [--dry-run]     # 正在运行的渲染目录�
 
 种子 `20261027`、`pag=False`、无 `--auto-gate`，解码像素 SHA-256（`hashlib.sha256(Image.open(p).tobytes())`）：
 
-| 档位 | 原生 | 成品 |
+| 运行 | 原生 | 成品 |
 | :--- | :--- | :--- |
-| `quality` | `3b58d9daf2770d0ad7e87b971912b854e1e7495f9e99a09f348af9bf258c9425` | `d7fe10c200535d8656ab633248ca7cc651ee6d2e60bd309c23c43fa1ce5af63e` |
-| `quality --fast` | — | `a97a5cbff467816b53049c710b88c1f25ce7ed58b49c0d5c342b572fd6db3f9d` |
+| `emilia render --seed 20261027`（v3.0 默认） | `3b83ca8e5b13678d0fe28952eee99fe96cb6a9983f27d7315d03d5e0d42245a1` | `367f0d23059d4a9ad075383898f9c6e845bf3ad0d257b12286eab3ab1524b4e1` |
 
 这些哈希只在参考工作站（CMP 40HX、PyTorch 2.13.0+cu130、cuDNN 9.20、`requirements-inference.txt` 的版本）上成立；换 GPU、驱动或库版本后像素必然变化，请在新机器上用同一命令重新记录基线。哈希不一致时先排除硬件：`python gpu_profile.py status` 查看超频偏移，管理员执行 `gpu_profile.py reset` 后做对照。`ultra` 档历次哈希与改动记录见 [PROGRESS.md](PROGRESS.md)。
 
@@ -232,16 +217,16 @@ emilia clean --older-than-hours 1 [--dry-run]     # 正在运行的渲染目录�
 
 ```text
 emilia_studio/       控制器：cli / commands / tui / config / _version / workflows / compiler / engine / inspector / inspection_worker / ledger / runtime_env
-workflows/api/       29 个 .api.json：5 个规范图（构建器逐键校验）、emilia_lora_native 模板、23 个历史实验
-workflows/visual/    Emilia_01..10 GUI 工作流（08–10 可由 workflows --sync-visual 重写）
+workflows/api/       2 个规范图（emilia_native / emilia_finish，构建器逐键校验）+ archive/ 29 个历史实验
+workflows/visual/    Emilia_01..10 GUI 工作流（09 可由 workflows --sync-visual 重写）
 workflows/reports/   消融、画质与硬件实验报告；WORKFLOW_DECISIONS.txt 为决策记录
-patches/             4 个 git 补丁 + emilia_runtime_patches（EmiliaRelativeGarmentSEGS、EmiliaCheckpointConditioning、源码签名自检）
+patches/             4 个 git 补丁 + emilia_runtime_patches（EmiliaRelativeGarmentSEGS、EmiliaGuidanceInterval、源码签名自检）
 assets/              official_face_center_clean.png + official_references/ 10 张设定裁图
 scripts/             10 种子基准轮次运行/评估脚本、PowerShell 共用解释器解析
-tests/               10 个顶层模块 + comfy_core/ 5 个算子模块
+tests/               9 个顶层模块 + comfy_core/ 5 个算子模块
 packaging/           PyInstaller 规范与 Windows 构建脚本
 render-emilia-quality.ps1 · start-comfyui.ps1 · ollama_comfyui_bridge.py · gpu_profile.py · install-gpu-profile-task.ps1
-config.example.toml · models_manifest.json（11 必需 + 4 实验模型、参考图、固定 commit 与补丁、推理环境 torch 版本）· requirements-inference.txt（推理环境精确版本）
+config.example.toml · models_manifest.json（11 必需模型、参考图、固定 commit 与补丁、推理环境 torch 版本）· requirements-inference.txt（推理环境精确版本）
 ```
 
 `app/` 整目录被 Git 忽略。它不是干净的上游检出；升级 ComfyUI 或自定义节点后必须重新生成对应补丁。

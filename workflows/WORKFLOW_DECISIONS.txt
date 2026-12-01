@@ -1,20 +1,16 @@
 # Emilia workflow decision record
 
-## Current active workflows (v2.1.0)
+## Current active workflows (v3.0.0 — Single-Profile)
 
-Entry point: `emilia` / `emilia-studio` (`render`, `batch`, `idea`); `render-emilia-quality.ps1` and `ollama_comfyui_bridge.py` delegate to it.
+Entry point: `emilia` / `emilia-studio` (`render`, `batch`, `idea`); `render-emilia-quality.ps1` and `ollama_comfyui_bridge.py` delegate directly to it.
 
 | Workflow | Builder | Canonical graph (`workflows/api/`) | Role |
 | --- | --- | --- | --- |
-| `quality` native | `build_highres_native` | `emilia_ipadapter_highres_production.api.json` | Bit-exact 1152x1728 baseline (default of `render`) |
-| `quality` finish | `build_highres_finish` | `emilia_ipadapter_highres_upscale.api.json` | Face/hand detailers, RealESRGAN 4x, Lanczos 0.5x |
-| eye repair | `build_eye_repair` / `build_ultra_eye_repair` | `emilia_eye_repair.api.json` | `--auto-gate` only, inside Stage 2; runtime calls use `upscale=False` (the canonical graph keeps the default upscale) |
-| `ultra` native | `build_ultra_native` | `emilia_ultra_multiscale_native.api.json` | 832x1216 -> 1152x1728 multi-scale (default of `batch`/`idea`) |
-| `ultra` finish | `build_ultra_finish` | `emilia_ultra_multiscale_finish.api.json` | Ultra detailer budgets, same delivery |
-| preview | `build_*_preview` | built in code | SDXL-Lightning 8-step text-only draft |
-| bridge fast | `build_lora_native` | `emilia_lora_native.api.json` (template) | `ollama_comfyui_bridge.py --mode fast` on the GUI server |
+| native | `build_native` | `emilia_native.api.json` | 832x1216 -> 1152x1728 multi-scale (`beta` scheduler, `sdxl-vae-fp16-fix`, 1-pass tiled VAE) |
+| finish | `build_finish` | `emilia_finish.api.json` | Face/hand detailers + FP16 `channels_last` RealESRGAN 4x -> Lanczos 0.5x (`2304x3456`) |
+| eye repair | `build_eye_repair` | built in code | `--auto-gate` only, inside Stage 2 (`denoise=0.42`, no upscale) |
 
-`emilia workflows` verifies the five default builder calls equal their canonical graphs. Every other `.api.json` is a historical experiment.
+`emilia workflows` verifies the two default builder calls equal their canonical graphs (`emilia_native.api.json`, `emilia_finish.api.json`). All 29 legacy `.api.json` files live under `workflows/api/archive/`.
 
 Path map for the historical sections below: reports formerly under `app/emilia/*.json` now live in `workflows/reports/`; `app/emilia/*.api.json` are copies of `workflows/api/` made by `emilia setup --sync`; benchmark scripts formerly under `app/script_examples/` are `scripts/benchmark_architecture_iterations.py` and `scripts/evaluate_architecture_iteration.py` (records in `<app_dir>/temp/architecture_iterations/round_NN/`); the ledger is `workflows/studio_ledger.sqlite3`. Current settings are those in `emilia_studio/workflows.py` and `PROGRESS.md` "Current System"; dated sections record what was decided at the time.
 
@@ -390,3 +386,8 @@ Standalone executable smoke: seed `20261027`, quality profile, launched outside 
    - Stage C Exp 2 (`4 variants x 4 seeds`): `beta` scheduler (`28/18` steps, `RescaleCFG=0.75`) beat `karras` (`4/4` full-body passes, `1.20-1.64 deg` heterochromia, cleaner contrast & no coattail/scabbard artifacts at the same `~142s` warm Stage 1 runtime). Rejected `24/14` (smudge artifacts) and `rescale=0.55` (over-contrasted dark shadows).
    - Stage C Exp 3 (`3 Stage 2 variants x 5 natives`): adding `RescaleCFG(0.75)` or `noise_mask_feather=4` to Stage 2 offered no multi-seed improvement over existing `build_ultra_finish`; Stage 2 (`emilia_ultra_multiscale_finish.api.json`) kept unchanged.
    - Live Stage E verification (`auto-gate`, zero retries): `rose-garden 20261027` (`160.8s + 99.2s`, native `b6439da8...`, final `04a4a0ae...`), `rose-garden 20261029` (`140.5s + 110.2s`, native `672d0f21...`, final `493d1e9b...`), `moonlit-balcony 20261104` (`156.3s + 106.7s`, native `0cc9ca29...`, final `31823e1c...`), `royal-portrait 20261105` (`152.3s + 73.0s`, native `cbf869d8...`, final `2ac900ce...`), `rose-garden 20261027 --fast --guidance-interval` (`96.0s + 46.9s`, native `6bc541c9...`, final `e76ecea7...`).
+
+## Phase 27 (v3.0 Phase A) Single-Profile Simplification & Default FP16 VAE/Upscaler (2026-12-02)
+
+1. **Single canonical profile (`v3.0.0`)**: removed the legacy `quality`/`ultra` split, `--preview` (Lightning 8-step UNet + `EmiliaCheckpointConditioning`), `--resident-vram`, and `--fast` flag matrix. `build_native`, `build_finish`, and `build_eye_repair` are built directly in Python code; `emilia workflows` verifies 2 canonical graphs (`emilia_native.api.json`, `emilia_finish.api.json`) while all 29 legacy graphs live in `workflows/api/archive/`.
+2. **Default runtime accelerations**: promoted FP16 `channels_last` RealESRGAN (`EMILIA_FP16_UPSCALER=1`) and `sdxl-vae-fp16-fix.safetensors` with single-pass feathered tiled VAE (`--fp16-vae`, `EMILIA_FAST_TILED_VAE=1`) to default. Warm stage time dropped from `250.7-263.0s` (Phase 26) to `151.7-154.0s` (`-99s` to `-109s` per image) with zero visual seams or gate regressions across 4 scenes. New seed `20261027` baseline hashes: native `3b83ca8e5b13678d0fe28952eee99fe96cb6a9983f27d7315d03d5e0d42245a1`, final `367f0d23059d4a9ad075383898f9c6e845bf3ad0d257b12286eab3ab1524b4e1`.
