@@ -49,7 +49,7 @@ def test_outfit_mask_softens_internal_edges():
     sys.path.insert(0, str(cfg.app_dir))
     try:
         from comfy_extras.nodes_mask import SolidMask, FeatherMask, MaskComposite
-        graph = EmiliaWorkflowBuilder(cfg).build_native()
+        graph = EmiliaWorkflowBuilder(cfg).build_native(skirt_ipadapter_weight=0.35)
         values = {}
         classes = {'SolidMask': SolidMask, 'FeatherMask': FeatherMask, 'MaskComposite': MaskComposite}
 
@@ -127,7 +127,7 @@ def test_unclosed_think_tag_and_lora_hires_node_reuse_and_seed_validation():
 
     g_same_lora = builder.build_native(lora_strength_base=0.25, lora_strength_hires=0.25)
     assert g_same_lora['61']['inputs']['clip'] == ['10', 1]
-    assert g_same_lora['55']['inputs']['model'] == ['10', 0]
+    assert g_same_lora['53']['inputs']['model'] == ['10', 0]
 
     g_portrait = builder.build_native(framing='portrait')
     assert 'boots' not in g_portrait['6']['inputs']['text']
@@ -222,22 +222,30 @@ def test_chunk_priority_top_face_crop_beta_scheduler_and_default_fp16_vae():
 
     builder = EmiliaWorkflowBuilder(load_config())
     graph = builder.build_native(seed=20261027)
-    assert graph['101']['class_type'] == 'PrepImageForClipVision'
-    assert graph['101']['inputs']['crop_position'] == 'top'
-    assert graph['101']['inputs']['image'] == ['1', 0]
-    assert graph['42']['inputs']['image'] == ['101', 0]
-    assert graph['42']['inputs']['end_at'] == pytest.approx(0.50)
-    assert graph['44']['inputs']['weight'] == pytest.approx(0.35)
-    assert graph['44']['inputs']['end_at'] == pytest.approx(0.50)
-    assert graph['3']['inputs']['scheduler'] == 'beta'
+    # Default Phase B native graph is pure checkpoint (no LoRA / IPAdapter nodes)
+    assert '10' not in graph
+    assert '40' not in graph
+    assert '41' not in graph
+    assert '42' not in graph
+    assert graph['3']['inputs']['sampler_name'] == 'euler_ancestral'
+    assert graph['3']['inputs']['scheduler'] == 'normal'
     assert graph['53']['inputs']['scheduler'] == 'beta'
     assert graph['90']['class_type'] == 'VAELoader'
     assert graph['90']['inputs']['vae_name'] == DEFAULT_VAE
     assert graph['50']['inputs']['vae'] == ['90', 0]
     assert graph['52']['inputs']['vae'] == ['90', 0]
     assert graph['8']['inputs']['vae'] == ['90', 0]
+    # Opt-in IPAdapter mode still builds top-cropped face & feathered skirt mask cleanly
+    graph_ipa = builder.build_native(seed=20261027, ipadapter_weight=0.18, skirt_ipadapter_weight=0.35)
+    assert graph_ipa['101']['class_type'] == 'PrepImageForClipVision'
+    assert graph_ipa['101']['inputs']['crop_position'] == 'top'
+    assert graph_ipa['101']['inputs']['image'] == ['1', 0]
+    assert graph_ipa['42']['inputs']['image'] == ['101', 0]
+    assert graph_ipa['42']['inputs']['end_at'] == pytest.approx(0.50)
+    assert graph_ipa['44']['inputs']['weight'] == pytest.approx(0.35)
+    assert graph_ipa['44']['inputs']['end_at'] == pytest.approx(0.50)
     _, royal_native_opts, _ = outfit_stage_options('royal', 'full_body', 'auto')
-    assert royal_native_opts['skirt_ipadapter_weight'] == pytest.approx(0.35)
+    assert royal_native_opts['skirt_ipadapter_weight'] == pytest.approx(0.0)
 
     compiler = OllamaPromptCompiler(load_config())
     balcony = compiler.build_emilia_prompt('standing on a moonlit balcony, holding a glowing lantern', 'full_body')

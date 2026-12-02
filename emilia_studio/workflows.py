@@ -22,9 +22,14 @@ NATIVE_OUTPUT_NODE = "9"
 EYE_REPAIR_OUTPUT_NODE = "22"
 FINAL_OUTPUT_NODE = "16"
 
-DEFAULT_CHECKPOINT = "Illustrious-XL-v0.1.safetensors"
+DEFAULT_CHECKPOINT = "waiIllustriousSDXL_v170.safetensors"
 DEFAULT_VAE = "sdxl-vae-fp16-fix.safetensors"
-DEFAULT_UPSCALER = "RealESRGAN_x4plus_anime_6B.pth"
+DEFAULT_UPSCALER = "2xNomosUni_esrgan_multijpg.safetensors"
+DEFAULT_FACE_DETECTOR = "segm/Anzhc Face seg 640 v2 y8n.pt"
+
+
+def _upscaler_native_scale(upscaler_name: str) -> float:
+    return 2.0 if Path(upscaler_name).name.lower().startswith("2x") else 4.0
 
 
 @dataclass
@@ -123,15 +128,15 @@ class EmiliaWorkflowBuilder:
         height: int = 1728,
         base_steps: int = 28,
         hires_steps: int = 18,
-        cfg_base: float = 4.5,
+        cfg_base: float = 5.0,
         cfg_hires: float = 4.5,
         hires_denoise: float = 0.40,
-        rescale_cfg_multiplier: float = 0.75,
+        rescale_cfg_multiplier: float = 0.7,
         lora_name: str | None = None,
-        lora_strength_base: float = 0.25,
+        lora_strength_base: float = 0.0,
         lora_strength_hires: float = 0.0,
-        ipadapter_weight: float = 0.18,
-        skirt_ipadapter_weight: float = 0.35,
+        ipadapter_weight: float = 0.0,
+        skirt_ipadapter_weight: float = 0.0,
         ipadapter_start_at: float = 0.15,
         ipadapter_end_at: float = 0.50,
         filename_prefix: str | None = None,
@@ -227,85 +232,15 @@ class EmiliaWorkflowBuilder:
         secondary_ref = next(ref for ref in verified_faces if ref != primary_ref)
         out_prefix = filename_prefix or ("emilia/default/01_pag_base" if pag else "emilia/default/01_base")
         lora_name = lora_name or self.config.lora_name
+        use_face_ipa = ipadapter_weight > 0
         use_skirt_ipa = framing != "portrait" and skirt_ipadapter_weight > 0
         vae_ref: list[Any] = ["90", 0] if vae_name is not None else ["4", 2]
 
         graph: Dict[str, Any] = {
-            "1": {
-                "class_type": "LoadImage",
-                "inputs": {"image": primary_ref},
-                "_meta": {"title": "Official clean center face reference" if primary_ref == "official_face_center_clean.png" else "Verified three-quarter face identity reference"},
-            },
             "4": {
                 "class_type": "CheckpointLoaderSimple",
                 "inputs": {"ckpt_name": checkpoint_name},
-                "_meta": {"title": "Illustrious XL v0.1" if checkpoint_name == DEFAULT_CHECKPOINT else checkpoint_name},
-            },
-            "10": {
-                "class_type": "LoraLoader",
-                "inputs": {
-                    "model": ["4", 0],
-                    "clip": ["4", 1],
-                    "lora_name": lora_name,
-                    "strength_model": lora_strength_base,
-                    "strength_clip": lora_strength_base,
-                },
-                "_meta": {"title": "Emilia Canonical Outfit LoRA (Base Pass)"},
-            },
-            "11": {
-                "class_type": "LoraLoader",
-                "inputs": {
-                    "model": ["4", 0],
-                    "clip": ["4", 1],
-                    "lora_name": lora_name,
-                    "strength_model": lora_strength_hires,
-                    "strength_clip": lora_strength_hires,
-                },
-                "_meta": {"title": "Emilia LoRA (1152x1728 Hires Refinement Pass)"},
-            },
-            "6": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {"text": pos, "clip": ["10", 1]},
-                "_meta": {"title": "Pass 1: Canonical outfit + scene conditioning"},
-            },
-            "61": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {
-                    "text": pos,
-                    "clip": ["4", 1] if lora_strength_hires == 0 else (["10", 1] if lora_strength_hires == lora_strength_base else ["11", 1]),
-                },
-                "_meta": {"title": "Pass 2: Painterly lighting & detail conditioning"},
-            },
-            "7": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {"text": neg, "clip": ["4", 1]},
-                "_meta": {"title": "Anatomy, footwear, cloak & overexposure guardrails"},
-            },
-            "40": {
-                "class_type": "IPAdapterModelLoader",
-                "inputs": {"ipadapter_file": "ip-adapter-plus-face_sdxl_vit-h.safetensors"},
-                "_meta": {"title": "IPAdapter Plus Face SDXL"},
-            },
-            "41": {
-                "class_type": "CLIPVisionLoader",
-                "inputs": {"clip_name": "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"},
-                "_meta": {"title": "CLIP Vision ViT-H"},
-            },
-            "42": {
-                "class_type": "IPAdapterAdvanced",
-                "inputs": {
-                    "model": ["10", 0],
-                    "ipadapter": ["40", 0],
-                    "image": ["1", 0],
-                    "weight": ipadapter_weight,
-                    "weight_type": "ease in-out",
-                    "combine_embeds": "average",
-                    "start_at": ipadapter_start_at,
-                    "end_at": ipadapter_end_at,
-                    "embeds_scaling": "V only",
-                    "clip_vision": ["41", 0],
-                },
-                "_meta": {"title": "Gentle V-only ease in-out face anchor"},
+                "_meta": {"title": "WAI Illustrious SDXL v17.0" if checkpoint_name == DEFAULT_CHECKPOINT else checkpoint_name},
             },
             "5": {
                 "class_type": "EmptyLatentImage",
@@ -319,31 +254,119 @@ class EmiliaWorkflowBuilder:
                 "inputs": {"vae_name": vae_name},
                 "_meta": {"title": f"External VAE ({vae_name})"},
             }
-        if reference_mode == "paired" and ipadapter_weight > 0:
-            graph["100"] = {
+
+        base_model_ref: list[Any] = ["4", 0]
+        base_clip_ref: list[Any] = ["4", 1]
+        if lora_strength_base != 0:
+            graph["10"] = {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "model": ["4", 0],
+                    "clip": ["4", 1],
+                    "lora_name": lora_name,
+                    "strength_model": lora_strength_base,
+                    "strength_clip": lora_strength_base,
+                },
+                "_meta": {"title": "Emilia Optional Outfit LoRA (Base Pass)"},
+            }
+            base_model_ref = ["10", 0]
+            base_clip_ref = ["10", 1]
+
+        if lora_strength_hires == 0:
+            hires_model_ref: list[Any] = ["4", 0]
+            hires_clip_ref: list[Any] = ["4", 1]
+        elif lora_strength_hires == lora_strength_base:
+            hires_model_ref = ["10", 0]
+            hires_clip_ref = ["10", 1]
+        else:
+            graph["11"] = {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "model": ["4", 0],
+                    "clip": ["4", 1],
+                    "lora_name": lora_name,
+                    "strength_model": lora_strength_hires,
+                    "strength_clip": lora_strength_hires,
+                },
+                "_meta": {"title": "Emilia Optional LoRA (1152x1728 Hires Pass)"},
+            }
+            hires_model_ref = ["11", 0]
+            hires_clip_ref = ["11", 1]
+
+        graph["6"] = {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": pos, "clip": base_clip_ref},
+            "_meta": {"title": "Pass 1: Canonical outfit + scene conditioning"},
+        }
+        graph["61"] = {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": pos, "clip": hires_clip_ref},
+            "_meta": {"title": "Pass 2: Hires lighting & detail conditioning"},
+        }
+        graph["7"] = {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": neg, "clip": ["4", 1]},
+            "_meta": {"title": "Anatomy, footwear, cloak & overexposure guardrails"},
+        }
+
+        if use_face_ipa or use_skirt_ipa:
+            graph["41"] = {
+                "class_type": "CLIPVisionLoader",
+                "inputs": {"clip_name": "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"},
+                "_meta": {"title": "CLIP Vision ViT-H"},
+            }
+        if use_face_ipa:
+            graph["1"] = {
                 "class_type": "LoadImage",
-                "inputs": {"image": secondary_ref},
-                "_meta": {"title": "Complementary verified front/three-quarter face"},
+                "inputs": {"image": primary_ref},
+                "_meta": {"title": "Official clean center face reference" if primary_ref == "official_face_center_clean.png" else "Verified three-quarter face identity reference"},
             }
-            for node_id, source in (("101", "1"), ("102", "100")):
-                graph[node_id] = {
-                    "class_type": "PrepImageForClipVision",
-                    "inputs": {"image": [source, 0], "interpolation": "LANCZOS", "crop_position": "center", "sharpening": 0.0},
+            graph["40"] = {
+                "class_type": "IPAdapterModelLoader",
+                "inputs": {"ipadapter_file": "ip-adapter-plus-face_sdxl_vit-h.safetensors"},
+                "_meta": {"title": "IPAdapter Plus Face SDXL"},
+            }
+            graph["42"] = {
+                "class_type": "IPAdapterAdvanced",
+                "inputs": {
+                    "model": base_model_ref,
+                    "ipadapter": ["40", 0],
+                    "image": ["1", 0],
+                    "weight": ipadapter_weight,
+                    "weight_type": "ease in-out",
+                    "combine_embeds": "average",
+                    "start_at": ipadapter_start_at,
+                    "end_at": ipadapter_end_at,
+                    "embeds_scaling": "V only",
+                    "clip_vision": ["41", 0],
+                },
+                "_meta": {"title": "Gentle V-only ease in-out face anchor"},
+            }
+            if reference_mode == "paired":
+                graph["100"] = {
+                    "class_type": "LoadImage",
+                    "inputs": {"image": secondary_ref},
+                    "_meta": {"title": "Complementary verified front/three-quarter face"},
                 }
-            graph["104"] = {
-                "class_type": "ImageBatch",
-                "inputs": {"image1": ["101", 0], "image2": ["102", 0]},
-            }
-            graph["42"]["inputs"]["image"] = ["104", 0]
-            graph["42"]["_meta"]["title"] = "Average verified face embeddings (one output image)"
-        elif ipadapter_weight > 0:
-            graph["101"] = {
-                "class_type": "PrepImageForClipVision",
-                "inputs": {"image": ["1", 0], "interpolation": "LANCZOS", "crop_position": "top", "sharpening": 0.0},
-                "_meta": {"title": "Top-crop face reference to preserve crown braid and rose"},
-            }
-            graph["42"]["inputs"]["image"] = ["101", 0]
-        base_model_ref: list[Any] = ["42", 0] if ipadapter_weight > 0 else ["10", 0]
+                for node_id, source in (("101", "1"), ("102", "100")):
+                    graph[node_id] = {
+                        "class_type": "PrepImageForClipVision",
+                        "inputs": {"image": [source, 0], "interpolation": "LANCZOS", "crop_position": "center", "sharpening": 0.0},
+                    }
+                graph["104"] = {
+                    "class_type": "ImageBatch",
+                    "inputs": {"image1": ["101", 0], "image2": ["102", 0]},
+                }
+                graph["42"]["inputs"]["image"] = ["104", 0]
+                graph["42"]["_meta"]["title"] = "Average verified face embeddings (one output image)"
+            else:
+                graph["101"] = {
+                    "class_type": "PrepImageForClipVision",
+                    "inputs": {"image": ["1", 0], "interpolation": "LANCZOS", "crop_position": "top", "sharpening": 0.0},
+                    "_meta": {"title": "Top-crop face reference to preserve crown braid and rose"},
+                }
+                graph["42"]["inputs"]["image"] = ["101", 0]
+            base_model_ref = ["42", 0]
 
         if use_skirt_ipa:
             graph["2"] = {
@@ -456,11 +479,11 @@ class EmiliaWorkflowBuilder:
                 "seed": seed,
                 "steps": base_steps,
                 "cfg": cfg_base,
-                "sampler_name": "dpmpp_2m_sde",
-                "scheduler": "beta",
+                "sampler_name": "euler_ancestral",
+                "scheduler": "normal",
                 "denoise": 1.0,
             },
-            "_meta": {"title": "Pass 1: 832x1216 Global Anatomy & Official Skirt Render"},
+            "_meta": {"title": "Pass 1: 832x1216 Global Anatomy & Canonical Dress Render"},
         }
         graph["50"] = {
             "class_type": "VAEDecodeTiled",
@@ -508,19 +531,6 @@ class EmiliaWorkflowBuilder:
             },
             "_meta": {"title": "Tiled Encode 1152x1728"},
         }
-        hires_model_ref: list[Any] = (
-            ["4", 0]
-            if lora_strength_hires == 0
-            else (["10", 0] if lora_strength_hires == lora_strength_base else ["11", 0])
-        )
-        if rescale_cfg_multiplier > 0:
-            graph["55"] = {
-                "class_type": "RescaleCFG",
-                "inputs": {"model": hires_model_ref, "multiplier": rescale_cfg_multiplier},
-                "_meta": {"title": "Pass 2 RescaleCFG for luminous painterly lighting"},
-            }
-            hires_model_ref = ["55", 0]
-
         graph["53"] = {
             "class_type": "KSampler",
             "inputs": {
@@ -535,7 +545,7 @@ class EmiliaWorkflowBuilder:
                 "scheduler": "beta",
                 "denoise": hires_denoise,
             },
-            "_meta": {"title": "Pass 2: Full-Canvas 1152x1728 Painterly Lighting & Skirt Hires.fix"},
+            "_meta": {"title": "Pass 2: Full-Canvas 1152x1728 Lighting & Detail Hires.fix"},
         }
         graph["8"] = {
             "class_type": "VAEDecodeTiled",
@@ -593,12 +603,14 @@ class EmiliaWorkflowBuilder:
 
         ckpt = checkpoint_name
         resolved_lora = lora_name or self.config.lora_name
-        strength = 0.25 if lora_strength is None else max(0.25, float(lora_strength))
+        strength = 0.0 if lora_strength is None else float(lora_strength)
         if native_graph is not None:
             ckpt = native_graph["4"]["inputs"]["ckpt_name"]
-            native_lora = native_graph["10"]["inputs"]
-            resolved_lora = lora_name or native_lora["lora_name"]
-            strength = max(0.25, float(native_lora["strength_model"] if lora_strength is None else lora_strength))
+            if "10" in native_graph:
+                native_lora = native_graph["10"]["inputs"]
+                resolved_lora = lora_name or native_lora["lora_name"]
+                if lora_strength is None:
+                    strength = float(native_lora["strength_model"])
         _model_name("checkpoint_name", ckpt)
         vae_ref: list[Any] = ["90", 0] if vae_name is not None else ["4", 2]
 
@@ -611,9 +623,13 @@ class EmiliaWorkflowBuilder:
             "4": {
                 "class_type": "CheckpointLoaderSimple",
                 "inputs": {"ckpt_name": ckpt},
-                "_meta": {"title": "Illustrious XL v0.1" if ckpt == DEFAULT_CHECKPOINT else ckpt},
+                "_meta": {"title": "WAI Illustrious SDXL v17.0" if ckpt == DEFAULT_CHECKPOINT else ckpt},
             },
-            "10": {
+        }
+        model_ref: list[Any] = ["4", 0]
+        clip_ref: list[Any] = ["4", 1]
+        if strength != 0.0:
+            graph["10"] = {
                 "class_type": "LoraLoader",
                 "inputs": {
                     "model": ["4", 0],
@@ -623,69 +639,76 @@ class EmiliaWorkflowBuilder:
                     "strength_clip": strength,
                 },
                 "_meta": {"title": "Emilia Identity LoRA (Eye Repair)"},
-            },
-            "17": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {"text": self.config.face_positive_prompt, "clip": ["10", 1]},
-                "_meta": {"title": "Eye repair positive prompt"},
-            },
-            "18": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {"text": self.config.face_negative_prompt, "clip": ["10", 1]},
-                "_meta": {"title": "Eye repair negative prompt"},
-            },
-            "20": {
-                "class_type": "UltralyticsDetectorProvider",
-                "inputs": {"model_name": "bbox/face_yolov8n.pt"},
-                "_meta": {"title": "Face detector / YOLOv8n"},
-            },
-            "21": {
-                "class_type": "FaceDetailer",
-                "inputs": {
-                    "image": ["1", 0],
-                    "model": ["10", 0],
-                    "clip": ["10", 1],
-                    "vae": list(vae_ref),
-                    "guide_size": guide_size,
-                    "guide_size_for": True,
-                    "max_size": 1024,
-                    "seed": seed,
-                    "steps": steps,
-                    "cfg": 5.0,
-                    "sampler_name": "dpmpp_2m",
-                    "scheduler": "karras",
-                    "positive": ["17", 0],
-                    "negative": ["18", 0],
-                    "denoise": denoise,
-                    "feather": 12,
-                    "noise_mask": True,
-                    "noise_mask_feather": 0,
-                    "inpaint_model": False,
-                    "tiled_encode": False,
-                    "tiled_decode": False,
-                    "force_inpaint": True,
-                    "bbox_threshold": 0.45,
-                    "bbox_dilation": 12,
-                    "bbox_crop_factor": 2.5,
-                    "sam_detection_hint": "none",
-                    "sam_dilation": 0,
-                    "sam_threshold": 0.93,
-                    "sam_bbox_expansion": 0,
-                    "sam_mask_hint_threshold": 0.7,
-                    "sam_mask_hint_use_negative": "False",
-                    "drop_size": 10,
-                    "bbox_detector": ["20", 0],
-                    "wildcard": "",
-                    "cycle": 1,
+            }
+            model_ref = ["10", 0]
+            clip_ref = ["10", 1]
+
+        graph.update(
+            {
+                "17": {
+                    "class_type": "CLIPTextEncode",
+                    "inputs": {"text": self.config.face_positive_prompt, "clip": clip_ref},
+                    "_meta": {"title": "Eye repair positive prompt"},
                 },
-                "_meta": {"title": "Targeted iris-repair FaceDetailer"},
-            },
-            "22": {
-                "class_type": "SaveImage",
-                "inputs": {"images": ["21", 0], "filename_prefix": "emilia/default/eye_repair_native"},
-                "_meta": {"title": "Save eye-repaired 1152x1728 native"},
-            },
-        }
+                "18": {
+                    "class_type": "CLIPTextEncode",
+                    "inputs": {"text": self.config.face_negative_prompt, "clip": clip_ref},
+                    "_meta": {"title": "Eye repair negative prompt"},
+                },
+                "20": {
+                    "class_type": "UltralyticsDetectorProvider",
+                    "inputs": {"model_name": DEFAULT_FACE_DETECTOR},
+                    "_meta": {"title": "Anime Face Segm Detector (Anzhc YOLOv8n v2)"},
+                },
+                "21": {
+                    "class_type": "FaceDetailer",
+                    "inputs": {
+                        "image": ["1", 0],
+                        "model": model_ref,
+                        "clip": clip_ref,
+                        "vae": list(vae_ref),
+                        "guide_size": guide_size,
+                        "guide_size_for": True,
+                        "max_size": 1024,
+                        "seed": seed,
+                        "steps": steps,
+                        "cfg": 5.0,
+                        "sampler_name": "dpmpp_2m",
+                        "scheduler": "karras",
+                        "positive": ["17", 0],
+                        "negative": ["18", 0],
+                        "denoise": denoise,
+                        "feather": 12,
+                        "noise_mask": True,
+                        "noise_mask_feather": 0,
+                        "inpaint_model": False,
+                        "tiled_encode": False,
+                        "tiled_decode": False,
+                        "force_inpaint": True,
+                        "bbox_threshold": 0.45,
+                        "bbox_dilation": 12,
+                        "bbox_crop_factor": 2.5,
+                        "sam_detection_hint": "none",
+                        "sam_dilation": 0,
+                        "sam_threshold": 0.93,
+                        "sam_bbox_expansion": 0,
+                        "sam_mask_hint_threshold": 0.7,
+                        "sam_mask_hint_use_negative": "False",
+                        "drop_size": 48,
+                        "bbox_detector": ["20", 0],
+                        "segm_detector_opt": ["20", 1],
+                        "wildcard": "",
+                        "cycle": 1,
+                    },
+                    "_meta": {"title": "Targeted iris-repair FaceDetailer"},
+                },
+                "22": {
+                    "class_type": "SaveImage",
+                    "inputs": {"images": ["21", 0], "filename_prefix": "emilia/default/eye_repair_native"},
+                    "_meta": {"title": "Save eye-repaired 1152x1728 native"},
+                },
+            }
+        )
         if vae_name is not None:
             graph["90"] = {
                 "class_type": "VAELoader",
@@ -700,7 +723,7 @@ class EmiliaWorkflowBuilder:
         seed: int = 20261027,
         pag: bool = False,
         lora_name: str | None = None,
-        lora_strength: float = 0.25,
+        lora_strength: float = 0.0,
         face_denoise: float = 0.28,
         hand_denoise: float = 0.40,
         face_steps: int = 20,
@@ -718,11 +741,13 @@ class EmiliaWorkflowBuilder:
         upscale_blend_strength: float = 0.0,
         upscaler_name: str = DEFAULT_UPSCALER,
         secondary_upscaler_name: str | None = None,
+        face_detector_name: str = DEFAULT_FACE_DETECTOR,
     ) -> Dict[str, Any]:
-        """Build Stage 2 finishing graph: FaceDetailer, SAM Hand Detailer, and 2x Upscale."""
+        """Build Stage 2 finishing graph: Anime Segm FaceDetailer, SAM Hand Detailer, and Native 2x Upscale."""
         _seed(seed)
         _model_name("checkpoint_name", checkpoint_name)
         _model_name("upscaler_name", upscaler_name)
+        _model_name("face_detector_name", face_detector_name)
         if vae_name is not None:
             _model_name("vae_name", vae_name)
         if secondary_upscaler_name is not None:
@@ -748,7 +773,8 @@ class EmiliaWorkflowBuilder:
         vae_ref: list[Any] = ["90", 0] if vae_name is not None else ["4", 2]
         refined_prefix = "emilia/default/02_pag_refined" if pag else "emilia/default/02_refined"
         finished_prefix = "emilia/default/03_pag_finished_2x" if pag else "emilia/default/03_finished_2x"
-        scale_by = round(float(upscale_factor) / 4.0, 4)
+        native_scale = _upscaler_native_scale(upscaler_name)
+        scale_by = round(float(upscale_factor) / native_scale, 4)
 
         graph: Dict[str, Any] = {
             "1": {
@@ -759,9 +785,13 @@ class EmiliaWorkflowBuilder:
             "4": {
                 "class_type": "CheckpointLoaderSimple",
                 "inputs": {"ckpt_name": checkpoint_name},
-                "_meta": {"title": "Illustrious XL v0.1" if checkpoint_name == DEFAULT_CHECKPOINT else checkpoint_name},
+                "_meta": {"title": "WAI Illustrious SDXL v17.0" if checkpoint_name == DEFAULT_CHECKPOINT else checkpoint_name},
             },
-            "10": {
+        }
+        model_ref: list[Any] = ["4", 0]
+        clip_ref: list[Any] = ["4", 1]
+        if lora_strength != 0.0:
+            graph["10"] = {
                 "class_type": "LoraLoader",
                 "inputs": {
                     "model": ["4", 0],
@@ -770,159 +800,164 @@ class EmiliaWorkflowBuilder:
                     "strength_model": lora_strength,
                     "strength_clip": lora_strength,
                 },
-                "_meta": {"title": "Emilia Canonical Outfit LoRA (Stage 2 Detailers)"},
-            },
-            "13": {
-                "class_type": "UpscaleModelLoader",
-                "inputs": {"model_name": upscaler_name},
-                "_meta": {"title": "Anime upscaler / RealESRGAN x4" if upscaler_name == DEFAULT_UPSCALER else upscaler_name},
-            },
-            "14": {
-                "class_type": "ImageUpscaleWithModel",
-                "inputs": {"upscale_model": ["13", 0], "image": ["28", 0]},
-                "_meta": {"title": "Upscale post-detail image"},
-            },
-            "15": {
-                "class_type": "ImageScaleBy",
-                "inputs": {"image": ["14", 0], "upscale_method": "lanczos", "scale_by": scale_by},
-                "_meta": {"title": "Downsample to clean 2x"},
-            },
-            "16": {
-                "class_type": "SaveImage",
-                "inputs": {"images": ["15", 0], "filename_prefix": finished_prefix},
-                "_meta": {"title": "Save complete 2304x3456 artwork"},
-            },
-            "17": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {"text": self.config.face_positive_prompt, "clip": ["10", 1]},
-                "_meta": {"title": "FaceDetailer positive"},
-            },
-            "18": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {"text": self.config.face_negative_prompt, "clip": ["10", 1]},
-                "_meta": {"title": "FaceDetailer negative"},
-            },
-            "20": {
-                "class_type": "UltralyticsDetectorProvider",
-                "inputs": {"model_name": "bbox/face_yolov8n.pt"},
-                "_meta": {"title": "Face detector / YOLOv8n"},
-            },
-            "21": {
-                "class_type": "FaceDetailer",
-                "inputs": {
-                    "image": ["1", 0],
-                    "model": ["10", 0],
-                    "clip": ["10", 1],
-                    "vae": list(vae_ref),
-                    "guide_size": face_guide_size,
-                    "guide_size_for": True,
-                    "max_size": face_max_size,
-                    "seed": (seed + 3) & 0xFFFFFFFFFFFFFFFF,
-                    "steps": face_steps,
-                    "cfg": 5.0,
-                    "sampler_name": "dpmpp_2m",
-                    "scheduler": "karras",
-                    "positive": ["17", 0],
-                    "negative": ["18", 0],
-                    "denoise": face_denoise,
-                    "feather": 12,
-                    "noise_mask": True,
-                    "noise_mask_feather": 0,
-                    "inpaint_model": False,
-                    "tiled_encode": False,
-                    "tiled_decode": False,
-                    "force_inpaint": True,
-                    "bbox_threshold": 0.45,
-                    "bbox_dilation": 12,
-                    "bbox_crop_factor": 1.6,
-                    "sam_detection_hint": "none",
-                    "sam_dilation": 0,
-                    "sam_threshold": 0.93,
-                    "sam_bbox_expansion": 0,
-                    "sam_mask_hint_threshold": 0.7,
-                    "sam_mask_hint_use_negative": "False",
-                    "drop_size": 10,
-                    "bbox_detector": ["20", 0],
-                    "wildcard": "",
-                    "cycle": 1,
-                },
-                "_meta": {"title": "FaceDetailer (768/1024, crop 1.6, denoise 0.28)"},
-            },
-            "24": {
-                "class_type": "UltralyticsDetectorProvider",
-                "inputs": {"model_name": "bbox/hand_yolov8n.pt"},
-                "_meta": {"title": "Hand detector / YOLOv8n"},
-            },
-            "25": {
-                "class_type": "ImpactSimpleDetectorSEGS",
-                "inputs": {
-                    "bbox_detector": ["24", 0],
-                    "image": ["21", 0],
-                    "bbox_threshold": 0.4,
-                    "post_dilation": 12,
-                    "bbox_dilation": 8,
-                    "crop_factor": 2.0,
-                    "drop_size": 5,
-                    "sub_threshold": 0.3,
-                    "sub_dilation": 4,
-                    "sub_bbox_expansion": 8,
-                    "sam_mask_hint_threshold": 0.7,
-                    "sam_model_opt": ["30", 0],
-                },
-                "_meta": {"title": "Detect visible hands with SAM mask refinement"},
-            },
-            "26": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {"text": self.config.hand_positive_prompt, "clip": ["10", 1]},
-                "_meta": {"title": "HandDetailer positive"},
-            },
-            "27": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {"text": self.config.hand_negative_prompt, "clip": ["10", 1]},
-                "_meta": {"title": "HandDetailer negative"},
-            },
-            "28": {
-                "class_type": "DetailerForEach",
-                "inputs": {
-                    "image": ["21", 0],
-                    "segs": ["25", 0],
-                    "model": ["10", 0],
-                    "clip": ["10", 1],
-                    "vae": list(vae_ref),
-                    "guide_size": hand_guide_size,
-                    "guide_size_for": True,
-                    "max_size": hand_max_size,
-                    "seed": (seed + 4) & 0xFFFFFFFFFFFFFFFF,
-                    "steps": hand_steps,
-                    "cfg": 5.0,
-                    "sampler_name": "dpmpp_2m",
-                    "scheduler": "karras",
-                    "positive": ["26", 0],
-                    "negative": ["27", 0],
-                    "denoise": hand_denoise,
-                    "feather": 12,
-                    "noise_mask": True,
-                    "noise_mask_feather": 8,
-                    "inpaint_model": False,
-                    "tiled_encode": False,
-                    "tiled_decode": False,
-                    "force_inpaint": True,
-                    "wildcard": "",
-                    "cycle": 1,
-                },
-                "_meta": {"title": "HandDetailer (SAM + DifferentialDiffusion soft mask, denoise 0.40)"},
-            },
-            "29": {
-                "class_type": "SaveImage",
-                "inputs": {"images": ["28", 0], "filename_prefix": refined_prefix},
-                "_meta": {"title": "Save face and hand refined 1152x1728"},
-            },
-            "30": {
-                "class_type": "SAMLoader",
-                "inputs": {"model_name": "sam_vit_b_01ec64.pth", "device_mode": "AUTO"},
-                "_meta": {"title": "SAM ViT-B hand-mask refinement"},
-            },
+                "_meta": {"title": "Emilia Optional LoRA (Stage 2 Detailers)"},
+            }
+            model_ref = ["10", 0]
+            clip_ref = ["10", 1]
+
+        face_detailer_inputs: Dict[str, Any] = {
+            "image": ["1", 0],
+            "model": model_ref,
+            "clip": clip_ref,
+            "vae": list(vae_ref),
+            "guide_size": face_guide_size,
+            "guide_size_for": True,
+            "max_size": face_max_size,
+            "seed": (seed + 3) & 0xFFFFFFFFFFFFFFFF,
+            "steps": face_steps,
+            "cfg": 5.0,
+            "sampler_name": "dpmpp_2m",
+            "scheduler": "karras",
+            "positive": ["17", 0],
+            "negative": ["18", 0],
+            "denoise": face_denoise,
+            "feather": 12,
+            "noise_mask": True,
+            "noise_mask_feather": 0,
+            "inpaint_model": False,
+            "tiled_encode": False,
+            "tiled_decode": False,
+            "force_inpaint": True,
+            "bbox_threshold": 0.45,
+            "bbox_dilation": 12,
+            "bbox_crop_factor": 1.6,
+            "sam_detection_hint": "none",
+            "sam_dilation": 0,
+            "sam_threshold": 0.93,
+            "sam_bbox_expansion": 0,
+            "sam_mask_hint_threshold": 0.7,
+            "sam_mask_hint_use_negative": "False",
+            "drop_size": 48,
+            "bbox_detector": ["20", 0],
+            "wildcard": "",
+            "cycle": 1,
         }
+        if face_detector_name.replace("\\", "/").startswith("segm/"):
+            face_detailer_inputs["segm_detector_opt"] = ["20", 1]
+
+        graph.update(
+            {
+                "13": {
+                    "class_type": "UpscaleModelLoader",
+                    "inputs": {"model_name": upscaler_name},
+                    "_meta": {"title": "Native 2x Upscaler / 2xNomosUni ESRGAN" if upscaler_name == DEFAULT_UPSCALER else upscaler_name},
+                },
+                "14": {
+                    "class_type": "ImageUpscaleWithModel",
+                    "inputs": {"upscale_model": ["13", 0], "image": ["28", 0]},
+                    "_meta": {"title": "Upscale post-detail image"},
+                },
+                "16": {
+                    "class_type": "SaveImage",
+                    "inputs": {"images": ["14", 0], "filename_prefix": finished_prefix},
+                    "_meta": {"title": "Save complete 2304x3456 artwork"},
+                },
+                "17": {
+                    "class_type": "CLIPTextEncode",
+                    "inputs": {"text": self.config.face_positive_prompt, "clip": clip_ref},
+                    "_meta": {"title": "FaceDetailer positive"},
+                },
+                "18": {
+                    "class_type": "CLIPTextEncode",
+                    "inputs": {"text": self.config.face_negative_prompt, "clip": clip_ref},
+                    "_meta": {"title": "FaceDetailer negative"},
+                },
+                "20": {
+                    "class_type": "UltralyticsDetectorProvider",
+                    "inputs": {"model_name": face_detector_name},
+                    "_meta": {"title": "Anime Face Segm Detector (Anzhc YOLOv8n v2)" if face_detector_name == DEFAULT_FACE_DETECTOR else face_detector_name},
+                },
+                "21": {
+                    "class_type": "FaceDetailer",
+                    "inputs": face_detailer_inputs,
+                    "_meta": {"title": "FaceDetailer (768/1024, crop 1.6, denoise 0.28)"},
+                },
+                "24": {
+                    "class_type": "UltralyticsDetectorProvider",
+                    "inputs": {"model_name": "bbox/hand_yolov8n.pt"},
+                    "_meta": {"title": "Hand detector / YOLOv8n"},
+                },
+                "25": {
+                    "class_type": "ImpactSimpleDetectorSEGS",
+                    "inputs": {
+                        "bbox_detector": ["24", 0],
+                        "image": ["21", 0],
+                        "bbox_threshold": 0.4,
+                        "post_dilation": 12,
+                        "bbox_dilation": 8,
+                        "crop_factor": 2.0,
+                        "drop_size": 5,
+                        "sub_threshold": 0.3,
+                        "sub_dilation": 4,
+                        "sub_bbox_expansion": 8,
+                        "sam_mask_hint_threshold": 0.7,
+                        "sam_model_opt": ["30", 0],
+                    },
+                    "_meta": {"title": "Detect visible hands with SAM mask refinement"},
+                },
+                "26": {
+                    "class_type": "CLIPTextEncode",
+                    "inputs": {"text": self.config.hand_positive_prompt, "clip": clip_ref},
+                    "_meta": {"title": "HandDetailer positive"},
+                },
+                "27": {
+                    "class_type": "CLIPTextEncode",
+                    "inputs": {"text": self.config.hand_negative_prompt, "clip": clip_ref},
+                    "_meta": {"title": "HandDetailer negative"},
+                },
+                "28": {
+                    "class_type": "DetailerForEach",
+                    "inputs": {
+                        "image": ["21", 0],
+                        "segs": ["25", 0],
+                        "model": model_ref,
+                        "clip": clip_ref,
+                        "vae": list(vae_ref),
+                        "guide_size": hand_guide_size,
+                        "guide_size_for": True,
+                        "max_size": hand_max_size,
+                        "seed": (seed + 4) & 0xFFFFFFFFFFFFFFFF,
+                        "steps": hand_steps,
+                        "cfg": 5.0,
+                        "sampler_name": "dpmpp_2m",
+                        "scheduler": "karras",
+                        "positive": ["26", 0],
+                        "negative": ["27", 0],
+                        "denoise": hand_denoise,
+                        "feather": 12,
+                        "noise_mask": True,
+                        "noise_mask_feather": 8,
+                        "inpaint_model": False,
+                        "tiled_encode": False,
+                        "tiled_decode": False,
+                        "force_inpaint": True,
+                        "wildcard": "",
+                        "cycle": 1,
+                    },
+                    "_meta": {"title": "HandDetailer (SAM + DifferentialDiffusion soft mask, denoise 0.40)"},
+                },
+                "29": {
+                    "class_type": "SaveImage",
+                    "inputs": {"images": ["28", 0], "filename_prefix": refined_prefix},
+                    "_meta": {"title": "Save face and hand refined 1152x1728"},
+                },
+                "30": {
+                    "class_type": "SAMLoader",
+                    "inputs": {"model_name": "sam_vit_b_01ec64.pth", "device_mode": "AUTO"},
+                    "_meta": {"title": "SAM ViT-B hand-mask refinement"},
+                },
+            }
+        )
         if vae_name is not None:
             graph["90"] = {
                 "class_type": "VAELoader",
@@ -969,6 +1004,7 @@ class EmiliaWorkflowBuilder:
             graph["14"]["inputs"]["image"] = refined_image
             graph["29"]["inputs"]["images"] = refined_image
 
+        upscaled_image: list[Any] = ["14", 0]
         if upscaler_name != DEFAULT_UPSCALER:
             graph["85"] = {
                 "class_type": "ImageScaleBy",
@@ -982,9 +1018,18 @@ class EmiliaWorkflowBuilder:
                     "width": ["86", 0], "height": ["86", 1], "crop": "disabled",
                 },
             }
+            upscaled_image = ["15", 0]
+        elif not math.isclose(scale_by, 1.0, abs_tol=1e-4):
+            graph["15"] = {
+                "class_type": "ImageScaleBy",
+                "inputs": {"image": ["14", 0], "upscale_method": "lanczos", "scale_by": scale_by},
+                "_meta": {"title": f"Resize native 2x output to {upscale_factor:g}x"},
+            }
+            upscaled_image = ["15", 0]
+        graph["16"]["inputs"]["images"] = upscaled_image
 
         if upscale_blend_strength > 0:
-            graph["80"] = {"class_type": "GetImageSize", "inputs": {"image": ["15", 0]}}
+            graph["80"] = {"class_type": "GetImageSize", "inputs": {"image": upscaled_image}}
             blend_source = refined_image
             if secondary_upscaler_name is not None:
                 graph["83"] = {
@@ -1006,7 +1051,7 @@ class EmiliaWorkflowBuilder:
             graph["82"] = {
                 "class_type": "ImageBlend",
                 "inputs": {
-                    "image1": ["15", 0], "image2": ["81", 0],
+                    "image1": upscaled_image, "image2": ["81", 0],
                     "blend_factor": upscale_blend_strength, "blend_mode": "normal",
                 },
                 "_meta": {"title": "Experimental dimension-matched upscaler blend"},

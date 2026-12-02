@@ -11,38 +11,19 @@
   "4": {
     "class_type": "CheckpointLoaderSimple",
     "inputs": {
-      "ckpt_name": "Illustrious-XL-v0.1.safetensors"
+      "ckpt_name": "waiIllustriousSDXL_v170.safetensors"
     },
     "_meta": {
-      "title": "Illustrious XL v0.1"
-    }
-  },
-  "10": {
-    "class_type": "LoraLoader",
-    "inputs": {
-      "model": [
-        "4",
-        0
-      ],
-      "clip": [
-        "4",
-        1
-      ],
-      "lora_name": "Emilia_Rezero_Q-000005.safetensors",
-      "strength_model": 0.25,
-      "strength_clip": 0.25
-    },
-    "_meta": {
-      "title": "Emilia Canonical Outfit LoRA (Stage 2 Detailers)"
+      "title": "WAI Illustrious SDXL v17.0"
     }
   },
   "13": {
     "class_type": "UpscaleModelLoader",
     "inputs": {
-      "model_name": "RealESRGAN_x4plus_anime_6B.pth"
+      "model_name": "2xNomosUni_esrgan_multijpg.safetensors"
     },
     "_meta": {
-      "title": "Anime upscaler / RealESRGAN x4"
+      "title": "Native 2x Upscaler / 2xNomosUni ESRGAN"
     }
   },
   "14": {
@@ -61,25 +42,11 @@
       "title": "Upscale post-detail image"
     }
   },
-  "15": {
-    "class_type": "ImageScaleBy",
-    "inputs": {
-      "image": [
-        "14",
-        0
-      ],
-      "upscale_method": "lanczos",
-      "scale_by": 0.5
-    },
-    "_meta": {
-      "title": "Downsample to clean 2x"
-    }
-  },
   "16": {
     "class_type": "SaveImage",
     "inputs": {
       "images": [
-        "15",
+        "14",
         0
       ],
       "filename_prefix": "emilia/default/03_finished_2x"
@@ -91,9 +58,9 @@
   "17": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "masterpiece, best quality, rezero emilia, emilia \\(re:zero\\), anime face, symmetrical violet eyes, clear glossy purple outer irises with luminous cyan-blue inner ring around soft vertical oval pupils, bright white eye highlights, delicate eyelashes, subtle nose and lip shading, natural warm smile, silver-white hair, straight bangs, crown braid, white flower hair ornament, x hair ornament, pointed elf ears, clean delicate lineart, layered anime cel shading",
+      "text": "masterpiece, best quality, newest, emilia \\(re:zero\\), anime face, symmetrical violet eyes, clear glossy purple outer irises with luminous cyan-blue inner ring around soft vertical oval pupils, bright white eye highlights, delicate eyelashes, subtle nose and lip shading, natural warm smile, silver-white hair, straight bangs, crown braid, white flower hair ornament, x hair ornament, pointed elf ears, clean delicate lineart",
       "clip": [
-        "10",
+        "4",
         1
       ]
     },
@@ -104,9 +71,9 @@
   "18": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "worst quality, low quality, blurry face, spiral eyes, target eyes, multiple pupils, asymmetrical eyes, crossed eyes, red eyes, solid blue eyes, pink eyes, heterochromia, dot mouth, flat shading, distorted face, deformed mouth, realistic, photo, 3d, text, watermark, signature, copyright",
+      "text": "old, early, worst quality, low quality, blurry face, spiral eyes, target eyes, multiple pupils, asymmetrical eyes, crossed eyes, red eyes, solid blue eyes, pink eyes, heterochromia, dot mouth, flat shading, distorted face, deformed mouth, realistic, photo, 3d, text, watermark, signature, copyright",
       "clip": [
-        "10",
+        "4",
         1
       ]
     },
@@ -117,10 +84,10 @@
   "20": {
     "class_type": "UltralyticsDetectorProvider",
     "inputs": {
-      "model_name": "bbox/face_yolov8n.pt"
+      "model_name": "segm/Anzhc Face seg 640 v2 y8n.pt"
     },
     "_meta": {
-      "title": "Face detector / YOLOv8n"
+      "title": "Anime Face Segm Detector (Anzhc YOLOv8n v2)"
     }
   },
   "21": {
@@ -131,11 +98,11 @@
         0
       ],
       "model": [
-        "10",
+        "4",
         0
       ],
       "clip": [
-        "10",
+        "4",
         1
       ],
       "vae": [
@@ -175,13 +142,17 @@
       "sam_bbox_expansion": 0,
       "sam_mask_hint_threshold": 0.7,
       "sam_mask_hint_use_negative": "False",
-      "drop_size": 10,
+      "drop_size": 48,
       "bbox_detector": [
         "20",
         0
       ],
       "wildcard": "",
-      "cycle": 1
+      "cycle": 1,
+      "segm_detector_opt": [
+        "20",
+        1
+      ]
     },
     "_meta": {
       "title": "FaceDetailer (768/1024, crop 1.6, denoise 0.28)"
@@ -228,9 +199,9 @@
   "26": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "masterpiece, best quality, anime hands, five slender fingers, clear finger separation, natural knuckles and fingernails, correct wrist anatomy, pale fair skin, white and purple sleeve cuff, clean delicate lineart, layered anime cel shading",
+      "text": "masterpiece, best quality, newest, anime hands, five slender fingers, clear finger separation, natural knuckles and fingernails, correct wrist anatomy, pale fair skin, white and purple sleeve cuff, clean delicate lineart",
       "clip": [
-        "10",
+        "4",
         1
       ]
     },
@@ -241,9 +212,9 @@
   "27": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "worst quality, low quality, malformed hand, extra fingers, missing fingers, fused fingers, six fingers, four fingers, mutated hands, twisted wrist, duplicated hand, extra arm, blurry, realistic, photo, text, watermark",
+      "text": "old, early, worst quality, low quality, malformed hand, extra fingers, missing fingers, fused fingers, six fingers, four fingers, mutated hands, twisted wrist, duplicated hand, extra arm, blurry, realistic, photo, text, watermark",
       "clip": [
-        "10",
+        "4",
         1
       ]
     },
@@ -263,11 +234,11 @@
         0
       ],
       "model": [
-        "10",
+        "4",
         0
       ],
       "clip": [
-        "10",
+        "4",
         1
       ],
       "vae": [

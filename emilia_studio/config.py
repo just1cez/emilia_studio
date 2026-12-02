@@ -26,7 +26,7 @@ STYLE_HINTS: dict[str, str] = {
 
 # Multi-Scale Hires.fix (832x1216 -> 1152x1728 -> 2304x3456) canonical identity, official skirt geometry & lighting lock
 EMILIA_OUTFIT_CANONICAL: str = (
-    r"emilia_rezero, rezero emilia, emilia \(re:zero\), "
+    r"emilia \(re:zero\), "
     "silver-white very long hair, straight bangs, crown braid, "
     "symmetrical violet eyes with cyan-blue inner pupil ring, pointed elf ears, "
     "white rose hair ornament, x hair ornament, purple hair ribbon, "
@@ -54,16 +54,16 @@ FRAMING_LEADS: dict[str, str] = {
 }
 
 DEFAULT_POSITIVE_PROMPT: str = (
-    "masterpiece, best quality, absurdres, anime key visual, 1girl, solo, "
+    "masterpiece, best quality, newest, absurdres, 1girl, solo, "
     f"{FRAMING_LEADS['full_body']}, slender, slim figure, "
     "outdoors, standing on a sunlit stone garden path, blooming white roses, stone archway, blue sky, "
     "soft golden hour lighting, "
     f"{EMILIA_OUTFIT_CANONICAL}, "
-    "delicate clean lineart, layered anime cel shading, luminous natural lighting"
+    "delicate clean lineart, luminous natural lighting"
 )
 
 DEFAULT_NEGATIVE_PROMPT: str = (
-    "worst quality, low quality, lowres, unfinished, sketch, blurry, overexposed, neon greens, oversaturated, "
+    "old, early, worst quality, low quality, lowres, unfinished, sketch, blurry, overexposed, neon greens, oversaturated, "
     "text, watermark, signature, copyright, logo, artist name, english text, "
     "border, purple border, white border, framed, sitting, kneeling, lying, on back, "
     "flat lighting, simple background, white background, glowing outline, "
@@ -102,44 +102,44 @@ def drop_unrequested_posture_negatives(negative: str, scene_and_pose_tags: str |
 
 
 DEFAULT_FACE_POSITIVE_PROMPT: str = (
-    r"masterpiece, best quality, rezero emilia, emilia \(re:zero\), anime face, "
+    r"masterpiece, best quality, newest, emilia \(re:zero\), anime face, "
     "symmetrical violet eyes, clear glossy purple outer irises with luminous cyan-blue inner ring around soft vertical oval pupils, "
     "bright white eye highlights, delicate eyelashes, subtle nose and lip shading, "
     "natural warm smile, silver-white hair, straight bangs, crown braid, "
     "white flower hair ornament, x hair ornament, pointed elf ears, "
-    "clean delicate lineart, layered anime cel shading"
+    "clean delicate lineart"
 )
 
 DEFAULT_FACE_NEGATIVE_PROMPT: str = (
-    "worst quality, low quality, blurry face, "
+    "old, early, worst quality, low quality, blurry face, "
     "spiral eyes, target eyes, multiple pupils, asymmetrical eyes, crossed eyes, "
     "red eyes, solid blue eyes, pink eyes, heterochromia, dot mouth, flat shading, "
     "distorted face, deformed mouth, realistic, photo, 3d, text, watermark, signature, copyright"
 )
 
 DEFAULT_HAND_POSITIVE_PROMPT: str = (
-    "masterpiece, best quality, anime hands, five slender fingers, "
+    "masterpiece, best quality, newest, anime hands, five slender fingers, "
     "clear finger separation, natural knuckles and fingernails, correct wrist anatomy, "
-    "pale fair skin, white and purple sleeve cuff, clean delicate lineart, layered anime cel shading"
+    "pale fair skin, white and purple sleeve cuff, clean delicate lineart"
 )
 
 DEFAULT_HAND_NEGATIVE_PROMPT: str = (
-    "worst quality, low quality, malformed hand, extra fingers, missing fingers, "
+    "old, early, worst quality, low quality, malformed hand, extra fingers, missing fingers, "
     "fused fingers, six fingers, four fingers, mutated hands, twisted wrist, "
     "duplicated hand, extra arm, blurry, realistic, photo, text, watermark"
 )
 
 DEFAULT_BROOCH_POSITIVE_PROMPT: str = (
-    r"masterpiece, best quality, emilia_rezero, rezero emilia, emilia \(re:zero\), "
+    r"masterpiece, best quality, newest, emilia \(re:zero\), "
     "detached white high collar with scalloped purple trim and small gold throat clasp, "
     "faceted glowing green emerald diamond crystal pendant suspended at center of chest, "
     "bare shoulders, white sweetheart bustier cups with purple frilled trim, "
     "white corset waist panel with six vertical purple dash markings, "
-    "crisp symmetrical jewelry facets, clean delicate anime lineart, luminous cel shading"
+    "crisp symmetrical jewelry facets, clean delicate anime lineart"
 )
 
 DEFAULT_BROOCH_NEGATIVE_PROMPT: str = (
-    "worst quality, low quality, blurry brooch, asymmetrical crystal, red gem, blue gem, purple gem, "
+    "old, early, worst quality, low quality, blurry brooch, asymmetrical crystal, red gem, blue gem, purple gem, "
     "round gold button, double brooch, missing pendant, deformed collar, smudged lineart, realistic, photo, text, watermark"
 )
 
@@ -153,19 +153,19 @@ EMILIA_OUTFIT_MODES: dict[str, dict[str, Any]] = {
             "hood, hooded cloak, white cloak, fur hood, cape hood, purple bodysuit, bodysuit, "
             "solid purple corset, dark purple apron, floor-length gown, wedding dress"
         ),
-        "use_skirt_ipa": True,
+        "use_skirt_ipa": False,
         "use_brooch_detailer": True,
-        "lora_strength": 0.25,
-        "lora_strength_base": 0.25,
-        "lora_strength_finish": 0.25,
-        "ipadapter_weight": 0.18,
+        "lora_strength": 0.0,
+        "lora_strength_base": 0.0,
+        "lora_strength_finish": 0.0,
+        "ipadapter_weight": 0.0,
         "reference_mode": "single",
     },
     "cloak": {
         "title": "第一季认识阻碍白兜帽斗篷 (S1 White Hooded Cloak)",
         "positive": (
-            r"emilia_rezero, rezero emilia, emilia \(re:zero\), re:zero kara hajimeru isekai seikatsu, "
-            "official character design, anime key visual, silver-white hair, very long hair, straight bangs, "
+            r"emilia \(re:zero\), re:zero kara hajimeru isekai seikatsu, "
+            "official character design, silver-white hair, very long hair, straight bangs, "
             "crown braid, symmetrical violet eyes, clear round irises, natural eye highlights, pointed elf ears, "
             "white rose hair ornament, x hair ornament, purple hair ribbon, "
             "wearing ornate white hooded cloak with purple trim and gold clasp at neck, "
@@ -176,17 +176,17 @@ EMILIA_OUTFIT_MODES: dict[str, dict[str, Any]] = {
         "negative_add": "modern jacket, hoodie, zipper, dark black cloak",
         "use_skirt_ipa": False,
         "use_brooch_detailer": False,
-        "lora_strength": 0.15,
-        "lora_strength_base": 0.15,
-        "lora_strength_finish": 0.25,
-        "ipadapter_weight": 0.22,
-        "reference_mode": "paired",
+        "lora_strength": 0.0,
+        "lora_strength_base": 0.0,
+        "lora_strength_finish": 0.0,
+        "ipadapter_weight": 0.0,
+        "reference_mode": "single",
     },
     "frozen-bond": {
         "title": "冰结森林主题创作服装（非官设复刻） / Frozen-forest interpretation",
         "positive": (
             r"emilia \(re:zero\), re:zero kara hajimeru isekai seikatsu, alternate costume, "
-            "anime key visual, slender, slim figure, silver-white hair, very long hair, straight bangs, "
+            "slender, slim figure, silver-white hair, very long hair, straight bangs, "
             "crown braid, symmetrical violet eyes, clear round irises, natural eye highlights, pointed elf ears, "
             "white rose hair ornament, x hair ornament, "
             "(pure white sleeveless sundress:1.3), (soft lavender ribbon sash tied at waist:1.2), "
@@ -203,9 +203,9 @@ EMILIA_OUTFIT_MODES: dict[str, dict[str, Any]] = {
         "use_brooch_detailer": False,
         "lora_strength": 0.0,
         "lora_strength_base": 0.0,
-        "lora_strength_finish": 0.28,
-        "ipadapter_weight": 0.28,
-        "reference_mode": "paired",
+        "lora_strength_finish": 0.0,
+        "ipadapter_weight": 0.0,
+        "reference_mode": "single",
     },
     "sanctuary": {
         "title": "圣域冬日主题创作服装（非官设复刻） / Winter interpretation",
@@ -216,19 +216,19 @@ EMILIA_OUTFIT_MODES: dict[str, dict[str, Any]] = {
         ),
         "negative_remove": (),
         "negative_add": "hood, fur hood, heavy coat covering dress",
-        "use_skirt_ipa": True,
+        "use_skirt_ipa": False,
         "use_brooch_detailer": True,
-        "lora_strength": 0.25,
-        "lora_strength_base": 0.25,
-        "lora_strength_finish": 0.25,
-        "ipadapter_weight": 0.18,
+        "lora_strength": 0.0,
+        "lora_strength_base": 0.0,
+        "lora_strength_finish": 0.0,
+        "ipadapter_weight": 0.0,
         "reference_mode": "single",
     },
     "nightgown": {
         "title": "宅邸晨衣主题创作服装（非官设复刻） / Morning dress interpretation",
         "positive": (
             r"emilia \(re:zero\), re:zero kara hajimeru isekai seikatsu, alternate costume, "
-            "anime key visual, silver-white hair, very long loose hair, straight bangs, "
+            "silver-white hair, very long loose hair, straight bangs, "
             "symmetrical violet eyes, clear round irises, natural eye highlights, pointed elf ears, "
             "white rose hair ornament, "
             "(loose flowing opaque white and soft lavender nightgown dress with ruffled collar and ribbon bow:1.3), "
@@ -245,9 +245,9 @@ EMILIA_OUTFIT_MODES: dict[str, dict[str, Any]] = {
         "use_brooch_detailer": False,
         "lora_strength": 0.0,
         "lora_strength_base": 0.0,
-        "lora_strength_finish": 0.28,
-        "ipadapter_weight": 0.28,
-        "reference_mode": "paired",
+        "lora_strength_finish": 0.0,
+        "ipadapter_weight": 0.0,
+        "reference_mode": "single",
     },
 }
 

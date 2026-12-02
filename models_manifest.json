@@ -16,15 +16,15 @@
   },
   "models": [
     {
-      "key": "illustrious-xl",
-      "name": "Illustrious-XL v0.1",
-      "relative_path": "models/checkpoints/Illustrious-XL-v0.1.safetensors",
-      "size_bytes": 6938040760,
+      "key": "wai-illustrious-v170",
+      "name": "WAI Illustrious SDXL v17.0",
+      "relative_path": "models/checkpoints/waiIllustriousSDXL_v170.safetensors",
+      "size_bytes": 6938040682,
       "stage": "both",
-      "download_url": "https://huggingface.co/OnomaAIResearch/Illustrious-xl-early-release-v0/resolve/main/Illustrious-XL-v0.1.safetensors",
-      "sha256": "3e15ba00387db678ab4a099f75771c4f5ac67fda9e7100a01d263eaf30145aa9",
-      "source_url": "https://huggingface.co/api/models/OnomaAIResearch/Illustrious-xl-early-release-v0/tree/main",
-      "purpose": "Base SDXL anime checkpoint"
+      "download_url": "https://huggingface.co/nyanpoko/public/resolve/main/Illustrious/Model/waiIllustriousSDXL_v170.safetensors",
+      "sha256": "f116b0c78ff441467b0cdc8f1936e1ed18ea31e9997c7b132b1b8db533f0bd04",
+      "source_url": "https://huggingface.co/api/models/nyanpoko/public/tree/main/Illustrious/Model",
+      "purpose": "Base SDXL anime illustration checkpoint (native Emilia & canonical outfit knowledge without LoRA/IPAdapter)"
     },
     {
       "key": "sdxl-vae-fp16-fix",
@@ -39,58 +39,26 @@
       "purpose": "Default FP16-safe SDXL VAE used across Stage 1 and Stage 2"
     },
     {
-      "key": "emilia-lora-canonical",
-      "name": "Emilia Re:Zero Canonical Outfit LoRA (S1/S2)",
-      "relative_path": "models/loras/Emilia_Rezero_Q-000005.safetensors",
-      "size_bytes": 228457236,
-      "stage": "both",
-      "source_url": "https://civitai.com/",
-      "manual_instructions": "No verified public download URL is available. Obtain the original Emilia Re:Zero Canonical Outfit SDXL LoRA from its creator or your existing installation, confirm its identity and license, and place it at models/loras/Emilia_Rezero_Q-000005.safetensors under your ComfyUI directory. Expected installed size: 228457236 bytes. Do not substitute a model based only on its filename or size.",
-      "purpose": "Canonical anime outfit LoRA (3-tier scalloped peplum, split front tabard, gold emblem motif)"
-    },
-    {
-      "key": "ipadapter-face",
-      "name": "IPAdapter Plus Face SDXL ViT-H",
-      "relative_path": "models/ipadapter/ip-adapter-plus-face_sdxl_vit-h.safetensors",
-      "size_bytes": 847517512,
-      "stage": "native",
-      "download_url": "https://huggingface.co/h94/IP-Adapter/resolve/main/sdxl_models/ip-adapter-plus-face_sdxl_vit-h.safetensors",
-      "sha256": "677ad8860204f7d0bfba12d29e6c31ded9beefdf3e4bbd102518357d31a292c1",
-      "source_url": "https://huggingface.co/api/models/h94/IP-Adapter/tree/main/sdxl_models",
-      "purpose": "Top-cropped face identity conditioning (weight 0.18, V only, 0.15-0.50)"
-    },
-    {
-      "key": "ipadapter-plus",
-      "name": "IPAdapter Plus General SDXL ViT-H",
-      "relative_path": "models/ipadapter/ip-adapter-plus_sdxl_vit-h.safetensors",
-      "size_bytes": 847517512,
-      "stage": "native",
-      "download_url": "https://huggingface.co/h94/IP-Adapter/resolve/main/sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors",
-      "sha256": "3f5062b8400c94b7159665b21ba5c62acdcd7682262743d7f2aefedef00e6581",
-      "source_url": "https://huggingface.co/api/models/h94/IP-Adapter/tree/main/sdxl_models",
-      "purpose": "Spatial-masked official skirt & bodice geometry conditioning (weight 0.35, V only, 0.10-0.50)"
-    },
-    {
-      "key": "clip-vit-h",
-      "name": "CLIP-ViT-H-14 LAION2B",
-      "relative_path": "models/clip_vision/CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors",
-      "size_bytes": 2528373448,
-      "stage": "native",
-      "download_url": "https://huggingface.co/h94/IP-Adapter/resolve/main/models/image_encoder/model.safetensors",
-      "sha256": "6ca9667da1ca9e0b0f75e46bb030f7e011f44f86cbfb8d5a36590fcd7507b030",
-      "source_url": "https://huggingface.co/api/models/h94/IP-Adapter/tree/main/models/image_encoder",
-      "purpose": "CLIP Vision encoder for IPAdapter Plus Face and Outfit"
-    },
-    {
-      "key": "realesrgan-anime",
-      "name": "RealESRGAN x4plus Anime 6B",
-      "relative_path": "models/upscale_models/RealESRGAN_x4plus_anime_6B.pth",
-      "size_bytes": 17938799,
+      "key": "nomos-2x-esrgan",
+      "name": "2xNomosUni ESRGAN MultiJPG",
+      "relative_path": "models/upscale_models/2xNomosUni_esrgan_multijpg.safetensors",
+      "size_bytes": 33478206,
       "stage": "finish",
-      "download_url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
-      "sha256": "f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da",
-      "source_url": "https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.2.4",
-      "purpose": "FP16 channels_last 4x anime upscaler (followed by 0.5x Lanczos downsample to 2304x3456)"
+      "download_url": "https://huggingface.co/Phips/2xNomosUni_esrgan_multijpg/resolve/main/2xNomosUni_esrgan_multijpg.safetensors",
+      "sha256": "d71c55cc1c70fbb7ac42a25e37bcb99a46672de0bc750924bea81e57c163b5ab",
+      "source_url": "https://huggingface.co/Phips/2xNomosUni_esrgan_multijpg",
+      "purpose": "FP16 channels_last native 2x upscaler directly outputting 2304x3456 without 4x->0.5x downsample"
+    },
+    {
+      "key": "anzhc-face-seg",
+      "name": "Anzhc Anime Face Segm 640 v2 YOLOv8n",
+      "relative_path": "models/ultralytics/segm/Anzhc Face seg 640 v2 y8n.pt",
+      "size_bytes": 6878186,
+      "stage": "finish",
+      "download_url": "https://huggingface.co/Anzhc/Anzhcs_YOLOs/resolve/main/Anzhc%20Face%20seg%20640%20v2%20y8n.pt",
+      "sha256": "d473e8bccc4c833d8eb36c95e566ce6460ffdc8b2899c859910e380c85def276",
+      "source_url": "https://huggingface.co/Anzhc/Anzhcs_YOLOs",
+      "purpose": "Anime-native pixel-accurate face segmentation mask for Stage 2 FaceDetailer and eye repair"
     },
     {
       "key": "sam-vit-b",
@@ -108,11 +76,11 @@
       "name": "YOLOv8n Face Detector",
       "relative_path": "models/ultralytics/bbox/face_yolov8n.pt",
       "size_bytes": 6230011,
-      "stage": "finish_and_inspector",
+      "stage": "inspector",
       "download_url": "https://huggingface.co/Bingsu/adetailer/resolve/main/face_yolov8n.pt",
       "sha256": "70b640f8f60b1cf0dcc72f30caf3da9495eb2fb6509da48c53374ad6806e6a9c",
       "source_url": "https://huggingface.co/api/models/Bingsu/adetailer/tree/main",
-      "purpose": "Face bounding box detection for FaceDetailer and CPU QualityInspector"
+      "purpose": "CPU-only face bounding box detection for QualityInspector"
     },
     {
       "key": "yolo-hand",

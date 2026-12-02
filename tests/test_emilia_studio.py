@@ -63,16 +63,17 @@ def test_workflow_dsl_exact_parity_with_production_jsons(tmp_path: Path) -> None
     # A configuration that changes a default must be reported as drift, not hidden.
     drifted = EmiliaWorkflowBuilder(StudioConfig(
         root_dir=ROOT, app_dir=tmp_path / "empty_app", workflows_dir=defaults.workflows_dir,
-        visual_workflows_dir=defaults.visual_workflows_dir, lora_name="another-lora.safetensors",
+        visual_workflows_dir=defaults.visual_workflows_dir,
+        positive_prompt="custom drifted prompt", face_positive_prompt="custom drifted face prompt",
     )).canonical_parity()
     assert drifted["emilia_native.api.json"] is False
     assert drifted["emilia_finish.api.json"] is False
 
-    # Native PAG injection
+    # Native PAG injection (wires directly after base checkpoint when LoRA/IPAdapter are disabled)
     built_pag = builder.build_native(seed=20261027, pag=True)
     assert "60" in built_pag
     assert built_pag["60"]["class_type"] == "PerturbedAttentionGuidance"
-    assert built_pag["60"]["inputs"] == {"model": ["44", 0], "scale": 0.8}
+    assert built_pag["60"]["inputs"] == {"model": ["4", 0], "scale": 0.8}
     assert built_pag["46"]["inputs"]["model"] == ["60", 0]
     assert built_pag["9"]["inputs"]["filename_prefix"] == "emilia/default/01_pag_base"
 
@@ -166,11 +167,11 @@ def test_compiler_prompt_cleaning_and_routing() -> None:
     compiler = OllamaPromptCompiler()
     framing_p, weight_p = compiler.infer_composition_hints("爱蜜莉雅面部特写头像", "close-up, portrait")
     assert framing_p == "portrait"
-    assert weight_p == 0.20
+    assert weight_p == 0.0
 
     framing_f, weight_f = compiler.infer_composition_hints("爱蜜莉雅全身站在花园小径", "full body, garden")
     assert framing_f == "full_body"
-    assert weight_f == 0.18
+    assert weight_f == 0.0
 
 
 def test_sqlite_ledger_ingestion_and_round_comparison(tmp_path: Path) -> None:
@@ -259,7 +260,7 @@ def test_real_seed_20261030_multi_subject_rejection() -> None:
         assert rep_standing.recommended_action == "accept"
 def test_setup_manifest_verification() -> None:
     cfg = load_config()
-    if not (cfg.app_dir / "models" / "checkpoints" / "Illustrious-XL-v0.1.safetensors").is_file():
+    if not (cfg.app_dir / "models" / "checkpoints" / "waiIllustriousSDXL_v170.safetensors").is_file():
         pytest.skip("Local model weights not present in standalone CI")
     from emilia_studio.cli import main as cli_main
 
@@ -290,12 +291,16 @@ def test_engine_local_output_zero_copy_ref_resolution(tmp_path: Path) -> None:
 def test_finish_upscale_factor_and_default_external_vae() -> None:
     builder = EmiliaWorkflowBuilder(load_config())
     g_default = builder.build_finish("test.png", seed=20261027, upscale_factor=2.0)
-    assert g_default["15"]["inputs"]["scale_by"] == 0.5
+    # Native 2x upscaler outputs 2304x3456 directly without an ImageScaleBy downsample node
+    assert "15" not in g_default
+    assert g_default["16"]["inputs"]["images"] == ["14", 0]
+    assert g_default["20"]["inputs"]["model_name"] == "segm/Anzhc Face seg 640 v2 y8n.pt"
+    assert g_default["21"]["inputs"]["segm_detector_opt"] == ["20", 1]
     assert g_default["90"]["class_type"] == "VAELoader"
     assert g_default["90"]["inputs"]["vae_name"] == "sdxl-vae-fp16-fix.safetensors"
     assert g_default["21"]["inputs"]["vae"] == ["90", 0]
     g_custom = builder.build_finish("test.png", seed=20261027, upscale_factor=3.0, vae_name=None)
-    assert g_custom["15"]["inputs"]["scale_by"] == 0.75
+    assert g_custom["15"]["inputs"]["scale_by"] == 1.5
     assert "90" not in g_custom
     assert g_custom["21"]["inputs"]["vae"] == ["4", 2]
 

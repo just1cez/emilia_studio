@@ -159,10 +159,10 @@ def test_non_canonical_outfit_decouples_base_and_finish_lora_and_batch_command_r
     monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_pipeline', fake_render)
     assert main(['render', '--outfit', 'frozen-bond', '--angle', 'three-quarter']) == 0
     assert captured_render['native_options']['lora_strength_base'] == 0.0
-    assert captured_render['native_options']['reference_mode'] == 'paired'
+    assert captured_render['native_options']['reference_mode'] == 'single'
     assert captured_render['native_options']['skirt_ipadapter_weight'] == 0.0
-    assert captured_render['finish_options']['lora_strength'] == 0.28
-    assert captured_render['ipadapter_weight'] == 0.28
+    assert captured_render['finish_options']['lora_strength'] == 0.0
+    assert captured_render['ipadapter_weight'] == 0.0
     assert 'corset' in captured_render['negative_prompt']
 
     captured_batch = {}
@@ -186,7 +186,7 @@ def test_non_canonical_outfit_decouples_base_and_finish_lora_and_batch_command_r
     assert main(['batch', '--seeds', '20261113', '20261114', '--outfit', 'nightgown']) == 0
     assert captured_batch['seeds'] == [20261113, 20261114]
     assert captured_batch['native_options']['lora_strength_base'] == 0.0
-    assert captured_batch['finish_options']['lora_strength'] == 0.28
+    assert captured_batch['finish_options']['lora_strength'] == 0.0
     assert 'Emilia Batch Render Summary' in capsys.readouterr().out
 
 

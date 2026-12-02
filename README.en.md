@@ -26,11 +26,9 @@ Emilia Studio orchestrates `2304×3456` illustrations of Emilia (Re:Zero) on top
 
 | Stage | Configuration |
 | :--- | :--- |
-| Stage 1 Native | Pass 1 `832×1216`, 28 steps `dpmpp_2m_sde`/`beta`, CFG 4.5, `RescaleCFG 0.75` → single-pass `sdxl-vae-fp16-fix` tiled VAE + center-crop Lanczos → Pass 2 `1152×1728`, 18 steps `dpmpp_2m`/`beta`, denoise 0.40 |
-| LoRA | `Emilia_Rezero_Q-000005` (Pass 1 `0.25` / Pass 2 `0` base only / Stage 2 `0.25`; non-canonical outfits decouple `0.0 → 0.28`) |
-| IPAdapter | Plus Face `0.18` (top-cropped single reference), `ease in-out`, `V only`, `0.15–0.50`; full/upper body add a torso soft-masked Plus outfit reference at `0.35` |
-| Stage 2 Finish | FaceDetailer `768/1024`, crop `1.6×`, `denoise 0.28`; SAM hands crop `2.0×`, `512/1024`, `denoise 0.40`, soft mask (`noise_mask_feather 8` enables DifferentialDiffusion, dilated `12 px`); FP16 `channels_last` RealESRGAN anime 6B `4×` → Lanczos `0.5×` = `2304×3456` |
-| Creative Controls | 6 built-in scene presets, 5 outfits, 6 angles, Puck companion, ice magic, Chinese idea compilation |
+| Stage 1 Native | Pure `waiIllustriousSDXL_v170.safetensors` (default zero LoRA / zero IPAdapter, saving ~4.46 GiB of model loads): Pass 1 `832×1216`, 28 steps `euler_ancestral`/`normal`, CFG 5.0, `RescaleCFG 0.7` → single-pass `sdxl-vae-fp16-fix` tiled VAE + center-crop Lanczos → Pass 2 `1152×1728`, 18 steps `dpmpp_2m`/`beta`, CFG 4.5, denoise 0.40 |
+| Stage 2 Finish | FaceDetailer (`segm/Anzhc Face seg 640 v2 y8n.pt` anime contour segmentation, `768/1024`, crop `1.6×`, `denoise 0.28`, `drop_size 48`); SAM hands crop `2.0×`, `512/1024`, `denoise 0.40`, soft mask (`noise_mask_feather 8`, dilated `12 px`); FP16 `channels_last` native 2× `2xNomosUni_esrgan_multijpg.safetensors` directly to `2304×3456` |
+| Creative Controls | 6 built-in scene presets, 5 outfits (cleanly rendered without LoRA bleed), 6 angles, Puck companion, ice magic, Chinese idea compilation |
 
 ---
 

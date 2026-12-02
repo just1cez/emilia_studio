@@ -25,6 +25,8 @@ from .config import StudioConfig, load_config, requests_upright_pose
 from .inspector import InspectionReport, QualityInspector
 from .ledger import ExperimentLedger
 from .workflows import (
+    DEFAULT_FACE_DETECTOR,
+    DEFAULT_UPSCALER,
     DEFAULT_VAE,
     EYE_REPAIR_OUTPUT_NODE,
     FINAL_OUTPUT_NODE,
@@ -53,6 +55,7 @@ _FINISH_OPTION_KEYS = frozenset({
     "hand_guide_size", "hand_max_size", "checkpoint_name", "vae_name",
     "garment_region", "garment_denoise", "garment_steps",
     "upscale_blend_strength", "upscaler_name", "secondary_upscaler_name",
+    "face_detector_name",
 })
 
 
@@ -294,8 +297,8 @@ class EmiliaRenderEngine:
         models = self.config.app_dir / "models"
         candidates = [
             models / "sams" / "sam_vit_b_01ec64.pth",
-            models / "upscale_models" / "RealESRGAN_x4plus_anime_6B.pth",
-            models / "ultralytics" / "bbox" / "face_yolov8n.pt",
+            models / "upscale_models" / DEFAULT_UPSCALER,
+            models / "ultralytics" / DEFAULT_FACE_DETECTOR,
             models / "ultralytics" / "bbox" / "hand_yolov8n.pt",
         ]
         if flags.fp16_vae:
@@ -750,7 +753,7 @@ class EmiliaRenderEngine:
         return _RenderPlan(
             port=port, pag=pag,
             positive_prompt=positive_prompt, negative_prompt=negative_prompt,
-            ipadapter_weight=0.18 if ipadapter_weight is None else ipadapter_weight,
+            ipadapter_weight=0.0 if ipadapter_weight is None else ipadapter_weight,
             user_idea=user_idea, strict_seed_lock=strict_seed_lock, auto_eye_repair=auto_eye_repair,
             max_seed_retries=max_seed_retries, native_options=native_options, finish_options=finish_options,
             native_steps=native_steps, face_steps=face_steps, hand_steps=hand_steps, flags=flags,

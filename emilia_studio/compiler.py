@@ -46,7 +46,7 @@ class CompiledPromptSpec:
     framing: str = "full_body"
     recommended_width: int = 1152
     recommended_height: int = 1728
-    recommended_ipadapter_weight: float = 0.18
+    recommended_ipadapter_weight: float = 0.0
     recommended_pag: bool = False
     model_used: str = "qwen3.5:9b"
 
@@ -150,7 +150,7 @@ def outfit_stage_options(outfit: str, framing: str, angle: str) -> tuple[float, 
         "skirt_ipadapter_weight": 0.35 if spec["use_skirt_ipa"] else 0.0,
     }
     finish_options = {"lora_strength": spec.get("lora_strength_finish", spec["lora_strength"])}
-    return float(spec.get("ipadapter_weight", 0.18)), native_options, finish_options
+    return float(spec.get("ipadapter_weight", 0.0)), native_options, finish_options
 
 
 class OllamaPromptCompiler:
@@ -225,9 +225,9 @@ class OllamaPromptCompiler:
     ) -> tuple[str, float]:
         """Infer framing (portrait/upper_body/full_body) and optimal IPAdapter face weight."""
         combined = f"{idea} {tags}".casefold()
-        outfit_ipa = float(EMILIA_OUTFIT_MODES.get(outfit, {}).get("ipadapter_weight", 0.18))
+        outfit_ipa = float(EMILIA_OUTFIT_MODES.get(outfit, {}).get("ipadapter_weight", 0.0))
         if any(k in combined for k in ("特写", "头像", "面部", "close-up", "portrait", "face focus")):
-            return "portrait", max(0.20, outfit_ipa)
+            return "portrait", max(0.20, outfit_ipa) if outfit_ipa > 0 else 0.0
         if any(k in combined for k in ("半身", "腰部以上", "upper body", "cowboy shot", "medium shot")):
             return "upper_body", outfit_ipa
         return "full_body", outfit_ipa
@@ -267,11 +267,11 @@ class OllamaPromptCompiler:
             framing_lead = "upper body, cowboy shot, generous headroom above head, entire head, waist, and upper dress visible in frame"
         subject = "1girl, solo" if companion == "none" else "1girl, one human girl with one small cat spirit companion"
         return deduplicate_tags(
-            f"masterpiece, best quality, absurdres, anime key visual, {subject}, {framing_lead}, "
+            f"masterpiece, best quality, newest, absurdres, {subject}, {framing_lead}, "
             f"{EMILIA_ANGLE_SPECS[angle]['tags']}, slender, slim figure, "
             f"{scene_and_pose_tags}, {EMILIA_COMPANION_TAGS[companion]}, {EMILIA_MAGIC_TAGS[magic]}, "
             f"{identity}, "
-            "delicate clean lineart, layered anime cel shading, luminous natural lighting"
+            "delicate clean lineart, luminous natural lighting"
         )
 
     def build_emilia_negative(

@@ -231,7 +231,7 @@ def test_strict_seed_lock_preserves_stage_sequence_and_seed(pipeline, kind):
     assert not receipt["quality_inspection"]["native"]["passed"]
     assert receipt["quality_inspection"]["native"]["effective_action"] == "accept"
     assert receipt["quality_inspection"]["eye_repair"] is None
-    assert calls[0][1] == engine.builder.build_native(seed=123, ipadapter_weight=0.18)
+    assert calls[0][1] == engine.builder.build_native(seed=123, ipadapter_weight=0.0)
     assert calls[1][1] == engine.builder.build_finish(image_path=_output_ref(receipt["native"]), seed=123)
 
 
@@ -345,7 +345,7 @@ def test_stage_options_reach_real_builders_and_receipt(pipeline):
     receipt = asyncio.run(engine.render_pipeline(
         seed=123, native_options=native_options, finish_options=finish_options,
     ))
-    assert calls[0][1] == engine.builder.build_native(seed=123, ipadapter_weight=0.18, **native_options)
+    assert calls[0][1] == engine.builder.build_native(seed=123, ipadapter_weight=0.0, **native_options)
     assert calls[1][1] == engine.builder.build_finish(image_path=_output_ref(receipt["native"]), seed=123, **finish_options)
     assert receipt["selected_settings"]["native_options"] == native_options
     assert receipt["selected_settings"]["finish_options"] == finish_options

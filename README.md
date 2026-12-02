@@ -26,11 +26,9 @@ Emilia Studio 在 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 之上编排�
 
 | 阶段 | 配置 |
 | :--- | :--- |
-| Stage 1 原生 | Pass 1 `832×1216`，28 步 `dpmpp_2m_sde`/`beta`，CFG 4.5，`RescaleCFG 0.75` → 单遍 `sdxl-vae-fp16-fix` 分块 VAE + 居中裁切 Lanczos → Pass 2 `1152×1728`，18 步 `dpmpp_2m`/`beta`，denoise 0.40 |
-| LoRA | `Emilia_Rezero_Q-000005`（Pass 1 `0.25` / Pass 2 `0` 纯底模 / Stage 2 `0.25`；非官设服装自动解耦为 `0.0 → 0.28`） |
-| IPAdapter | Plus Face `0.18`（单图顶部裁剪），`ease in-out`，`V only`，`0.15–0.50`；全身/半身另加躯干软掩码 Plus 服装参考 `0.35` |
-| Stage 2 精修与超分 | FaceDetailer `768/1024`、裁剪 `1.6×`、`denoise 0.28`；手部 SAM 裁剪 `2.0×`、`512/1024`、`denoise 0.40` 软掩码（`noise_mask_feather 8` 启用 DifferentialDiffusion，掩码外扩 `12 px`）；FP16 `channels_last` RealESRGAN anime 6B `4×` → Lanczos `0.5×` = `2304×3456` |
-| 创作控制 | 6 个内置场景预设、5 套服装、6 种视角、帕克同行、冰魔法、中文自然语言直出 |
+| Stage 1 原生 | 纯底模 `waiIllustriousSDXL_v170.safetensors`（默认零 LoRA / 零 IPAdapter，省去 ~4.46 GiB 载入）：Pass 1 `832×1216`，28 步 `euler_ancestral`/`normal`，CFG 5.0，`RescaleCFG 0.7` → 单遍 `sdxl-vae-fp16-fix` 分块 VAE + 居中裁切 Lanczos → Pass 2 `1152×1728`，18 步 `dpmpp_2m`/`beta`，CFG 4.5，denoise 0.40 |
+| Stage 2 精修与超分 | FaceDetailer（`segm/Anzhc Face seg 640 v2 y8n.pt` 动漫轮廓分割，`768/1024`，裁剪 `1.6×`，`denoise 0.28`，`drop_size 48`）；手部 SAM 裁剪 `2.0×`、`512/1024`、`denoise 0.40` 软掩码（`noise_mask_feather 8`，外扩 `12 px`）；FP16 `channels_last` 原生 2× `2xNomosUni_esrgan_multijpg.safetensors` 直出 `2304×3456` |
+| 创作控制 | 6 个内置场景预设、5 套服装（无需 LoRA 即可纯净还原）、6 种视角、帕克同行、冰魔法、中文自然语言直出 |
 
 ---
 

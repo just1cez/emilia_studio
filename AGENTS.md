@@ -25,7 +25,7 @@ This repository uses an **Option A** two-tier layout separating our declarative 
   - `render-emilia-quality.ps1`: PowerShell shortcut for `emilia render` (`-Seed`, `-Preset`, `-Pag`, `-AutoGate`).
   - `start-comfyui.ps1`: Interactive GUI server launcher (`-Listen`, `-Port`, default `127.0.0.1:8188`).
   - `ollama_comfyui_bridge.py`: Thin CLI bridge delegating Chinese ideas to `emilia idea`.
-  - `config.example.toml` & `models_manifest.json`: Portable TOML configuration template; manifest of 11 required models (including `sdxl-vae-fp16-fix`), reference assets, pinned commits/patches, and the inference `python_env` (Python 3.13, `torch==2.13.0` cu130 index, `requirements-inference.txt`).
+  - `config.example.toml` & `models_manifest.json`: Portable TOML configuration template; manifest of 8 required publicly-downloadable models (`waiIllustriousSDXL_v170`, `sdxl-vae-fp16-fix`, `2xNomosUni_esrgan_multijpg`, `Anzhc Face seg 640 v2 y8n`, `sam_vit_b`, `face_yolov8n`, `hand_yolov8n`, `yolov8n-pose`), reference assets, pinned commits/patches, and the inference `python_env` (Python 3.13, `torch==2.13.0` cu130 index, `requirements-inference.txt`).
   - `requirements-inference.txt`: Exact `name==version` pins of the inference interpreter (ComfyUI + Impact Pack/Subpack requirements at the pinned commits). Bumping a pinned commit or package updates this file in the same commit.
   - `gpu_profile.py` & `install-gpu-profile-task.ps1`: Optional CMP 40HX tuning profile and versioned, ACL-audited `%ProgramData%\EmiliaGPUProfile` SYSTEM scheduled task.
 - **`app/`** (Git-Ignored External ComfyUI Runtime Subtree):
@@ -44,9 +44,9 @@ Target workstation baseline: **8 GiB NVIDIA CMP 40HX (Turing, compute capability
    - Interactive GUI launcher `start-comfyui.ps1` retains `--fp32-vae --mmap-torch-files --preview-method latent2rgb`.
    - Do **not** enable pinned memory or static VRAM modes (`--disable-dynamic-vram`); historical trials exhausted the Windows commit limit regardless of free physical RAM.
 2. **Two-Stage Process Isolation**:
-   - **Stage 1 (`native`)** loads `Illustrious-XL` + `sdxl-vae-fp16-fix` + Emilia LoRA + `CLIP-ViT-H` + `IPAdapter`:
-     - Pass 1 `832×1216` (28 steps, `dpmpp_2m_sde` `beta`, CFG 4.5, `Emilia_Rezero_Q-000005` 0.25, top-cropped Face IPA 0.18 `V only` 0.15–0.50 + feathered torso-masked Skirt IPA 0.35 `V only` + `RescaleCFG 0.75`) $\rightarrow$ 1-pass FP16-fix tiled VAE + aspect-preserving Lanczos bridge $\rightarrow$ Pass 2 `1152×1728` (18 steps, `dpmpp_2m` `beta`, denoise 0.40, base checkpoint only, IPAdapter detached).
-   - **Stage 2 (`finish`)** loads `Illustrious-XL` + `sdxl-vae-fp16-fix` + Emilia LoRA + YOLOv8n (`face`/`hand`) + SAM (`sam_vit_b_01ec64.pth`) + optional pre-finish `eye_repair` + `FaceDetailer` (768/1024, crop 1.6, denoise 0.28) + `DetailerForEach` (hands crop 2.0, 512/1024, denoise 0.40, `noise_mask_feather: 8`) + FP16 `channels_last` `RealESRGAN_x4plus_anime_6B.pth` (4× upscale followed by 0.5× Lanczos downsample to `2304×3456`).
+   - **Stage 1 (`native`)** loads `waiIllustriousSDXL_v170.safetensors` + `sdxl-vae-fp16-fix.safetensors` (pure checkpoint by default: `lora=0.0`, `ipadapter=0.0`, `skirt_ipa=0.0`, skipping `CLIP-ViT-H` + IPAdapter + LoRA unless explicitly overridden):
+     - Pass 1 `832×1216` (28 steps, `euler_ancestral` `normal`, CFG 5.0, `RescaleCFG 0.7`) $\rightarrow$ 1-pass FP16-fix tiled VAE + aspect-preserving Lanczos bridge $\rightarrow$ Pass 2 `1152×1728` (18 steps, `dpmpp_2m` `beta`, CFG 4.5, denoise 0.40).
+   - **Stage 2 (`finish`)** loads `waiIllustriousSDXL_v170.safetensors` + `sdxl-vae-fp16-fix.safetensors` + `Anzhc Face seg 640 v2 y8n.pt` + `hand_yolov8n.pt` + SAM (`sam_vit_b_01ec64.pth`) + optional pre-finish `eye_repair` + `FaceDetailer` (768/1024, crop 1.6, denoise 0.28, `drop_size: 48`, `segm_detector_opt` anime face segmentation) + `DetailerForEach` (hands crop 2.0, 512/1024, denoise 0.40, `noise_mask_feather: 8`) + FP16 `channels_last` native 2× `2xNomosUni_esrgan_multijpg.safetensors` directly to `2304×3456` (no 4×→0.5× downsample).
    - Never keep Stage 1 and Stage 2 models co-resident in the same process unless explicitly commit-audited under the 8 GiB VRAM / Windows commit budget. Stage 1 child process exits cleanly before Stage 2 starts.
 3. **Zero-VRAM Pre-Flight & Inspection**:
    - **Ollama**: Must always be invoked with `"options": {"num_gpu": 0, ...}` and `"keep_alive": 0` so LLM weights never touch GPU VRAM.
@@ -64,10 +64,10 @@ Target workstation baseline: **8 GiB NVIDIA CMP 40HX (Turing, compute capability
    - Do not proliferate ad-hoc static JSON copies for minor seed, weight, or resolution tweaks. Use `EmiliaWorkflowBuilder` in `emilia_studio/workflows.py`.
    - Default calls to `build_native(seed=20261027, pag=False)` and `build_finish(image_path="emilia_selected_native.png", seed=20261027, pag=False)` **must remain 100% key-and-value identical** to `workflows/api/emilia_native.api.json` and `workflows/api/emilia_finish.api.json` (synced to `app/emilia/` by `setup --sync`). An intentional default change regenerates the canonical files from the builder in the same commit and is recorded in `PROGRESS.md`; `emilia workflows` exits `2` on any other drift.
    - Every detailer sets `noise_mask_feather` explicitly and keeps paste-back `feather: 12`: `FaceDetailer` (node `21`) uses `0` and the hand `DetailerForEach` (node `28`) uses `8` (DifferentialDiffusion soft mask).
-2. **Bit-Exact Pixel Reproducibility (v3.0 Phase A Baseline)**:
+2. **Bit-Exact Pixel Reproducibility (v3.0 Phase B Baseline)**:
    - For fixed seed `20261027` (`pag=False`, `strict_seed_lock=True`), lossless performance or structural changes must preserve exact decoded PNG SHA-256 hashes (`hashlib.sha256(Image.open(p).tobytes()).hexdigest()`):
-     - Native (`1152×1728`): `3b83ca8e5b13678d0fe28952eee99fe96cb6a9983f27d7315d03d5e0d42245a1`
-     - Final (`2304×3456`): `367f0d23059d4a9ad075383898f9c6e845bf3ad0d257b12286eab3ab1524b4e1`
+     - Native (`1152×1728`): `989fb2997e4a361fffbc805d70fa496e05aed532c6439a4cda4fd01e913e2bcd`
+     - Final (`2304×3456`): `3cd0df82cb30ee903f53f097c96a0981b1fb5a66bd9a45e5dca43a39151cb5f9`
    - If a hash differs, first rule out the hardware: `python gpu_profile.py status` shows whether the clock offsets are active, and `gpu_profile.py reset` (elevated) removes them for a control run.
 3. **Quality Gate Operating Rule**:
    - Never upscale malformed anatomy or unaccepted eye repairs in unattended creative mode (`--auto-gate`).
