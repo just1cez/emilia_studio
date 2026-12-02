@@ -15,7 +15,8 @@ Current system snapshot followed by the chronological engineering ledger. Earlie
 | **Engine** | Commit-audited unified pure-checkpoint process across Stage 1 (optional Pass 1 Best-of-N) and Stage 2 after `/free` cache release + `>= 5.0 GiB` Windows commit headroom guard (automatic 2-stage fallback on low headroom, `--isolate-stages`, or IPAdapter); receipts beside images; `stage_timeout_s=900`, `stall_timeout_s=300` | Phases 12, 16–18, 27–29 |
 | **Compiler** | `qwen3.5:9b`, `num_gpu=0`, `keep_alive=0`, physical-core `num_thread`, memory + disk tag cache, 5 outfits, framing/IPA routing | Phases 11, 12, 16, 26–27 |
 | **Ledger** | WAL SQLite `workflows/studio_ledger.sqlite3` indexing every `.run.json` under `output/emilia/` and historical benchmark rounds; in-place upsert, `ingest --refresh` | Phases 6, 13, 17 |
-| **Tests** | `tests/` (9 modules + `comfy_core/` 5 modules, GPU-free, CI on `windows-latest` and `ubuntu-24.04`); `app/tests-unit/comfy_test/` after `setup --sync` | Phase 27 (`238` + `185` passed) |
+| **GPU profile** | `gpu_profile.py` CMP 40HX safe sustained-load profile: `175 W`, stock unlocked clocks (`+0/+0 MHz`), `100%` fan target, ACL-protected `\EmiliaGPUProfile` SYSTEM task (`EmiliaPython.ps1` path-normalized) | Phase 30 (`71°C` single / `87°C` warm Best-of-3, 0 resets) |
+| **Tests** | `tests/` (9 modules + `comfy_core/` 5 modules, GPU-free, CI on `windows-latest` and `ubuntu-24.04`); `app/tests-unit/comfy_test/` after `setup --sync` | Phase 30 (`241` + `185` passed) |
 
 ### Reference hashes (seed `20261027`, decoded-pixel SHA-256)
 

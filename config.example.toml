@@ -33,5 +33,5 @@ stage_timeout_s = 900
 stall_timeout_s = 300
 
 [models]
-# Canonical outfit LoRA (TOML-configured; never falls back to another file).
+# Optional LoRA override (unused by default since v3.0 uses lora_strength=0.0; never falls back to another file).
 # lora_name = "Emilia_Rezero_Q-000005.safetensors"

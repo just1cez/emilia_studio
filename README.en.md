@@ -4,7 +4,7 @@
 
 **[简体中文](README.md) | English**
 
-*A single-profile Illustrious-XL character illustration pipeline for 8 GiB GPUs: declarative workflow builder, two-process isolated rendering, CPU-only quality gate, and SQLite experiment ledger.*
+*A single-profile WAI Illustrious-XL character illustration pipeline for 8 GiB GPUs: declarative workflow builder, commit-guarded unified/isolated scheduling, Pass 1 Best-of-N candidate selection, CPU-only quality gate, and SQLite experiment ledger.*
 
 </div>
 
@@ -12,24 +12,24 @@
 
 ## Overview
 
-Emilia Studio orchestrates `2304×3456` illustrations of Emilia (Re:Zero) on top of [ComfyUI](https://github.com/Comfy-Org/ComfyUI). The target machine is an **NVIDIA CMP 40HX (8 GiB, Turing CC 7.5) + Xeon E5-2690 v2 with a bounded Windows commit limit**. Every design decision follows one constraint: Stage 1 (checkpoint + IPAdapter + CLIP Vision) and Stage 2 (detailers + YOLO + SAM + upscaler) never share a process.
+Emilia Studio orchestrates `2304×3456` character illustrations of Emilia (Re:Zero) on top of [ComfyUI](https://github.com/Comfy-Org/ComfyUI). The reference machine is an **NVIDIA CMP 40HX (8 GiB, Turing CC 7.5 mining card) + Intel Xeon E5-2690 v2 with a bounded Windows commit limit**, and every architectural decision targets bounded VRAM, bounded system commit, and deterministic output quality:
 
-- The controller `emilia_studio/` (wheel and `emilia.exe`) ships orchestration, the workflow builder, inspection, and assets — no inference dependencies.
-- The runtime `app/` is ComfyUI plus three custom nodes at pinned commits, modified by `patches/*.patch`; `emilia doctor` verifies both.
-- The same arguments always build the same graph: the builder never rewrites a workflow according to installed files; a missing model fails ComfyUI validation.
+- **Pure-checkpoint zero-LoRA / zero-IPAdapter default pipeline (v3.0)**: upgrading to `waiIllustriousSDXL_v170.safetensors` natively reproduces Emilia's canonical and alternate outfits without external LoRAs or `CLIP-ViT-H` / IPAdapter, saving `~4.46 GiB` of Stage 1 model loads. `models_manifest.json` now requires **8 100% publicly downloadable models (`~7.6 GiB`)** — no manual private LoRAs needed.
+- **Commit-audited adaptive process scheduling**: pure-checkpoint runs call `POST /free` after Stage 1 and check live Windows commit headroom (`>= 5.0 GiB`). When headroom is sufficient, Stage 2 reuses the same ComfyUI process (`~144 s` CLI wall time); on tight headroom, `--isolate-stages`, or opt-in IPAdapter, Stage 2 automatically runs in a separate isolated child process.
+- **Deterministic controller + pinned runtime**: `emilia_studio/` (wheel and `emilia.exe`) ships orchestration, the declarative workflow builder, CPU inspection, and ledger — zero inference dependencies. `app/` is ComfyUI plus three custom nodes at pinned commits modified by `patches/*.patch`, verified by `emilia doctor`. The same arguments always emit the exact same graph, never mutating silently based on installed files.
 
 ---
 
 ## Single Canonical Pipeline
 
-`render`, `batch`, `idea`, `render-emilia-quality.ps1`, and `ollama_comfyui_bridge.py` all run the same multi-scale pipeline (legacy `quality`/`ultra` split and `--preview` were removed in v3.0):
+`render`, `batch`, `idea`, `render-emilia-quality.ps1`, and `ollama_comfyui_bridge.py` all drive the same multi-scale pipeline (legacy `quality`/`ultra` profiles and `--preview` were removed in v3.0):
 
 | Stage | Configuration |
 | :--- | :--- |
-| Stage 1 Native | Pure `waiIllustriousSDXL_v170.safetensors` (default zero LoRA / zero IPAdapter, saving ~4.46 GiB of model loads): Pass 1 `832×1216`, 28 steps `euler_ancestral`/`normal`, CFG 5.0, `RescaleCFG 0.7` → single-pass `sdxl-vae-fp16-fix` tiled VAE + center-crop Lanczos → Pass 2 `1152×1728`, 18 steps `dpmpp_2m`/`beta`, CFG 4.5, denoise 0.40 |
-| Stage 2 Finish | FaceDetailer (`segm/Anzhc Face seg 640 v2 y8n.pt` anime contour segmentation, `768/1024`, crop `1.6×`, `denoise 0.28`, `drop_size 48`); SAM hands crop `2.0×`, `512/1024`, `denoise 0.40`, soft mask (`noise_mask_feather 8`, dilated `12 px`); FP16 `channels_last` native 2× `2xNomosUni_esrgan_multijpg.safetensors` directly to `2304×3456` |
-| Creative Controls | 6 built-in scene presets, 5 outfits (cleanly rendered without LoRA bleed), 6 angles, Puck companion, ice magic, Chinese idea compilation, `--candidates N` Pass 1 Best-of-N |
-| Process Scheduling | Pure-checkpoint runs share one ComfyUI process across Stage 1 and Stage 2 after `/free` cache release and a `>= 5.0 GiB` Windows commit headroom guard (automatic two-process fallback on low headroom, `--isolate-stages`, or IPAdapter) |
+| Stage 1 Native | Pure `waiIllustriousSDXL_v170.safetensors` (default `lora=0`, `ipadapter=0`, `skirt_ipa=0`): Pass 1 `832×1216`, 28 steps `euler_ancestral`/`normal`, CFG 5.0, `RescaleCFG 0.7` (optional `--candidates N` Pass 1 Best-of-N) → single-pass `sdxl-vae-fp16-fix` tiled VAE + center-crop Lanczos → Pass 2 `1152×1728`, 18 steps `dpmpp_2m`/`beta`, CFG 4.5, `denoise 0.40` |
+| Stage 2 Finish | `FaceDetailer` (`segm/Anzhc Face seg 640 v2 y8n.pt` anime contour segmentation, `768/1024`, crop `1.6×`, `denoise 0.28`, `drop_size 48`, `noise_mask_feather 0`); SAM hands crop `2.0×`, `512/1024`, `denoise 0.40`, soft mask (`noise_mask_feather 8`, dilated `12 px`); FP16 `channels_last` native 2× `2xNomosUni_esrgan_multijpg.safetensors` directly to `2304×3456` |
+| Creative Controls | 6 built-in scene presets, 5 outfits (cleanly rendered without LoRA bleed), 6 angles, Puck companion, ice magic, CPU-only Ollama Chinese idea compilation, `--candidates N` Pass 1 Best-of-N |
+| Process Scheduling | Default unified Stage 1+2 process reuse after `/free` + `>= 5.0 GiB` Windows commit headroom guard; automatic isolated two-process fallback on low headroom, `--isolate-stages`, or opt-in IPAdapter |
 
 ---
 
@@ -37,42 +37,45 @@ Emilia Studio orchestrates `2304×3456` illustrations of Emilia (Re:Zero) on top
 
 ```mermaid
 flowchart TB
-    IN["Preset / --prompt / emilia idea (CPU-only Ollama)"] --> S1
-    subgraph S1["Stage 1 process: every seed"]
-        N["native graph (quality, or ultra two-pass)"] --> G{"CPU inspection<br/>YOLOv8n face / hand / pose + HSV iris hue"}
-    end
-    G -- "default strict_seed_lock: record only" --> S2
-    G -- "--auto-gate: reject_seed" --> R["seed +1000 retry (≤ --max-retries, default 2)"] --> N
-    G -- "--auto-gate: repair_eyes" --> E
-    subgraph S2["Stage 2 process (starts after Stage 1 exits)"]
-        E["eye repair denoise 0.42 (no upscale) → reinspect"] --> F
-        F["FaceDetailer → SAM hand detailer → RealESRGAN 4× → Lanczos 0.5×"]
+    IN["Preset / --prompt / emilia idea (CPU-only Ollama)"] --> C{"--candidates N > 1 ?"}
+    C -- "yes" --> P1C["N fast Pass 1 previews (832×1216, ~15–26s each)<br/>Deterministic CPU QualityInspector ranking"] --> P2
+    C -- "no" --> P1["Pass 1 (832×1216, 28 steps euler_ancestral)"] --> P2
+    P2["Pass 2 Hires.fix (1152×1728, 18 steps dpmpp_2m/beta)"] --> G{"CPU inspection<br/>YOLOv8n face / hand / pose + HSV iris hue"}
+    G -- "default strict_seed_lock: record only" --> CG
+    G -- "--auto-gate: reject_seed" --> R["seed +1000 retry (≤ --max-retries, default 2)"] --> P1
+    G -- "--auto-gate: repair_eyes" --> CG
+    CG{"POST /free + Windows commit headroom >= 5.0 GiB<br/>and no IPAdapter / --isolate-stages ?"}
+    CG -- "yes: reuse process" --> S2
+    CG -- "no: exit Stage 1, launch isolated Stage 2" --> S2
+    subgraph S2["Stage 2: Refinement & Native 2× Upscale"]
+        E["optional eye repair denoise 0.42 (no upscale) → reinspect"] --> F
+        F["FaceDetailer (Anzhc Face Segm v2) → SAM soft-mask hands → 2xNomosUni native 2×"]
     end
     F --> O["2304×3456 PNG + sibling .run.json + SQLite ledger"]
 ```
 
-- $N$ seeds cost exactly $2$ ComfyUI cold starts; Stage 2 reads Stage 1 outputs through `[output]` references without upload or copy.
-- Each seed gets its receipt and ledger row the moment it finishes or is rejected; a later crash never loses earlier results.
-- Each graph has a total deadline `stage_timeout_s=900` and a current-prompt event silence deadline `stall_timeout_s=300`; a timeout stops only the child process Emilia started.
-- Headless `SaveImage` uses PNG compression 0 for `01_`/`02_`/`eye_repair_` prefixes, 1 for other headless outputs, 4 in the GUI; only file size changes.
+- Default pure-checkpoint runs require `1` ComfyUI cold start (`2` when commit headroom or options trigger Stage 2 isolation); Stage 2 reads Stage 1 outputs directly through `[output]` references without upload or copy.
+- Each seed writes its sibling `.run.json` receipt and ledger row as soon as it finishes or is rejected; a later failure never loses earlier results.
+- Every graph enforces a total deadline `stage_timeout_s=900` and a current-prompt event silence watchdog `stall_timeout_s=300`; timeouts terminate only the child process Emilia started.
+- Headless `SaveImage` uses PNG compression 0 for `01_`/`02_`/`eye_repair_` intermediates, 1 for other headless outputs, and 4 in the GUI; decoded pixels are identical.
 
 ---
 
 ## Quality Gate
 
-`QualityInspector` runs `face_yolov8n`, `hand_yolov8n`, and `yolov8n-pose` on the CPU and never touches VRAM.
+`QualityInspector` runs `face_yolov8n`, `hand_yolov8n`, and `yolov8n-pose` strictly on the CPU and never touches VRAM.
 
 | Check | Action | Active when |
 | :--- | :--- | :--- |
-| No face, or several faces on a solo prompt | `reject_seed` | `--auto-gate` |
-| Seated/kneeling/cropped full body (face ratio > 0.165, ankle confidence < 0.30, hip y > 0.60, ankle y < 0.68; in face heights: < 3.05 below the hips, or < 6.3 tall with shin drop ≥ 1.6 × thigh drop, or < 5 tall with unreliable hips) | `reject_seed` | `ultra` + `full_body` + `--auto-gate`; or `inspect --require-full-body-pose` |
-| Iris hue difference > 32°, or an eye outside `[250°, 302°]` | `repair_eyes` | `--auto-gate` |
+| No face, or multiple faces on a solo prompt | `reject_seed` | `--auto-gate` |
+| Seated/kneeling/cropped full body (face ratio > 0.165, ankle confidence < 0.30, hip y > 0.60, ankle y < 0.68; in face heights: < 3.05 below the hips, or < 6.3 tall with shin drop ≥ 1.6 × thigh drop, or < 5 tall with unreliable hips) | `reject_seed` | `full_body` + `--auto-gate`; or `inspect --require-full-body-pose` |
+| Iris hue difference > 32°, or either eye outside `[250°, 302°]` | `repair_eyes` | `--auto-gate` |
 | Garment colors, corner watermark stroke density | recorded only | never changes the flow |
 
-- Iris localization prefers COCO eye keypoints from the same CPU pass and falls back to a face-geometry prior; candidates are extracted from a ≤ `384×384` working image, hue is measured on original pixels.
-- An eye with fewer than 8 iris pixels is unmeasured (`eye_color_verified=false`): neither verified violet nor repaired.
-- Limits: COCO keypoints are not an anime face/body model; ornaments, occlusion, tiny or warm irises may stay ambiguous. The pose gate uses the face-containing person box with the best-supported leg keypoints; a figure lying flat seen from above has a standing 2D skeleton and is not detected (the negative prompt handles it); a standing figure shot from above can be rejected, costing one reseed.
-- A repaired native is reinspected and never upscaled after a failed gate. Without `--auto-gate` every finding is recorded but execution and pixels are unchanged.
+- Iris localization prefers COCO eye keypoints from the same CPU pass and falls back to a face-geometry prior; candidates are extracted from a ≤ `384×384` working image while hue is measured on original pixels.
+- An eye with fewer than 8 iris pixels is marked unmeasured (`eye_color_verified=false`): neither verified violet nor repaired.
+- Limits: COCO keypoints are not an anime-specific landmark model; hair ornaments, occlusion, tiny or warm irises may remain unmeasured. The pose gate selects the face-containing person box with the best-supported leg keypoints; a figure lying flat seen from above has a standing-like 2D skeleton and is handled by the negative prompt rather than keypoints.
+- A repaired native is reinspected and never upscaled after a failed gate. Without `--auto-gate`, all findings are recorded into `.run.json` without changing execution flow or pixels.
 
 ---
 
@@ -86,39 +89,43 @@ python -m pip install -e .                                   # controller: aioht
 conda create -n comfyui python=3.13                          # inference environment (a venv works too)
 emilia config init --root-dir . --app-dir ./app --python <inference-env>/python.exe
 
-emilia setup --bootstrap --install-deps   # clone ComfyUI and the 3 custom nodes at the commits pinned in models_manifest.json,
-                                          # apply the patches, sync app/, then install the pinned torch (cu130; EMILIA_TORCH_INDEX_URL
-                                          # switches the index) and requirements-inference.txt into the inference environment
-emilia pull all          # resumable, SHA-256 verified; the two Emilia LoRAs have no public URL and go into app/models/loras/ by hand
-emilia doctor            # commits, patches, dependency-version drift and models
+emilia setup --bootstrap --install-deps   # clone ComfyUI and the 3 custom nodes at pinned manifest commits,
+                                          # apply patches, sync app/, then install pinned torch (cu130;
+                                          # EMILIA_TORCH_INDEX_URL overrides index) and requirements-inference.txt
+emilia pull all          # resumable, SHA-256 verified download of all 8 public required models (~7.6 GiB; zero manual downloads)
+emilia doctor            # verifies commits, patches, dependency-version drift, and models
 ```
 
-`--bootstrap` is rerunnable: checkouts already on their pinned commit and patches already applied are skipped; a checkout on another commit with local changes is an error, never discarded. `--install-deps` calls pip only for versions that differ from the pins. `idea` and the bridge script also need [Ollama](https://ollama.com) with `ollama pull qwen3.5:9b`; behind a TUN fake-ip proxy Ollama refuses the download with `redirect target not allowed ... non-public 198.18.x.x`, so start `ollama serve` with `HTTPS_PROXY` set before pulling.
+`--bootstrap` is idempotent: checkouts already at their pinned commit and already-applied patches are skipped; checkouts on another commit with local changes fail cleanly without discarding work. `--install-deps` invokes pip only when installed versions differ from pins. `idea` and the bridge script also need [Ollama](https://ollama.com) with `ollama pull qwen3.5:9b`; behind a TUN fake-ip proxy Ollama may reject downloads with `redirect target not allowed ... non-public 198.18.x.x`, in which case start `ollama serve` with `HTTPS_PROXY` set.
 
 Running `emilia` without arguments opens the interactive shell (`help <command>`, `exit`).
 
 ### 2. Render
 
 ```powershell
-# Built-in scene + automatic gate
+# Built-in scene + automatic quality gate
 emilia render --preset rose-garden --auto-gate
 
-# Outfit / angle / Puck / ice magic
-emilia render --preset moonlit-balcony --outfit nightgown --angle three-quarter --puck --magic ice --auto-gate
+# Outfit / angle / Puck / ice magic combinations
+emilia render --preset crystal-sanctuary --puck --magic ice --auto-gate
+emilia render --preset royal-portrait --outfit nightgown --angle three-quarter --auto-gate
+
+# Pass 1 Best-of-N: generate 3 fast 832x1216 previews, promote the best seed through Pass 2 + Stage 2
+emilia render --preset sunset-terrace --outfit sanctuary --magic blizzard --candidates 3 --auto-gate
 
 # Chinese idea compiled by CPU-only Ollama
 emilia idea "爱蜜莉雅站在飘雪的月光庭院里微笑，双手轻捧冰晶花" --outfit cloak --magic blizzard --auto-gate
 
-# Batch: every seed shares one Stage 1 and one Stage 2 process
+# Multi-seed batch
 emilia batch --preset rose-garden --seed 20261027 --count 4 --auto-gate
 
-# Baseline reproduction (bit-exact with the hashes below)
+# Baseline reproduction (bit-exact with the v3.0 hashes below)
 .\render-emilia-quality.ps1 -Seed 20261027
 ```
 
-Exit codes: `0` success; `2` rejected by the gate (any seed of a batch); `1` failure; `130` interrupted.
+Exit codes: `0` success; `2` rejected by quality gate (including any seed in a batch); `1` failure; `130` interrupted.
 
-### 3. Inspect and archive
+### 3. Inspect and Archive
 
 ```powershell
 emilia inspect app/output/emilia/default/03_finished_2x_00001_.png --stage final --require-full-body-pose
@@ -127,7 +134,7 @@ emilia gallery --limit 10 [--open 1]
 emilia export ./deliverables [--image <png|run.json>]
 emilia ledger stats | recent | compare --round-a 1 --round-b 5 | ingest --refresh
 emilia benchmark --limit 10 [--run --seed 20261027]
-emilia clean --older-than-hours 1 [--dry-run]     # a running render holds a file lock and is never removed
+emilia clean --older-than-hours 1 [--dry-run]     # active renders hold an OS file lock and are never removed
 ```
 
 ---
@@ -138,30 +145,32 @@ emilia clean --older-than-hours 1 [--dry-run]     # a running render holds a fil
 
 | Command | Description |
 | :--- | :--- |
-| `render` | One seed through both stages. `--seed` defaults to the preset seed or `20261027` |
-| `batch` | Several seeds. `--seeds A B C`, or `--seed S --count N` (default 2) |
-| `idea` | Chinese idea → Ollama → render (random seed). `--style anime\|illustration\|cinematic` |
+| `render` | Single-seed complete render. `--seed` defaults to the preset seed or `20261027` |
+| `batch` | Multi-seed batch. `--seeds A B C`, or `--seed S --count N` (default 2) |
+| `idea` | Chinese idea → CPU-only Ollama → render (random seed if omitted). `--style anime\|illustration\|cinematic` |
 | `inspect` | CPU inspection of one image. `--stage native\|final`, `--framing`, `--require-full-body-pose` |
-| `compare` / `gallery` / `export` | Side-by-side metrics; recent outputs; bundle with native, receipt and embedded workflow |
-| `ledger` / `benchmark` | `ingest\|stats\|recent\|compare`; timing summary or one live run |
+| `compare` / `gallery` / `export` | Side-by-side metrics; recent outputs; export bundle with native, receipt, and embedded workflow |
+| `ledger` / `benchmark` | `ingest\|stats\|recent\|compare`; historical timing summary or a live benchmark run |
 | `workflows` | Verifies the 2 default builder calls equal their canonical graphs (exit `2` on drift); `--sync-visual` rewrites GUI finish workflow |
-| `setup` / `doctor` / `pull` | Manifest check and `--sync`; environment check; model download |
+| `setup` / `doctor` / `pull` | Runtime bootstrap & `--sync`; environment health check; model downloader |
 | `config init\|show\|set\|path` | TOML configuration. `set` accepts path keys and `comfy_host`, `comfy_port`, `quality_port`, `ollama_base`, `ollama_model` |
-| `presets` / `outfits` | 6 scene presets; 5 outfits (`--framing` previews the prompt) |
+| `presets` / `outfits` | 6 scene presets (`rose-garden`, `sunset-terrace`, `crystal-sanctuary`, `moonlit-balcony`, `royal-portrait`, `snowy-capital`); 5 outfits (`--framing` previews prompt) |
 | `clean` / `shell` / `banner` | Temp cleanup; interactive shell; banner |
 
-### Render options (`render` / `batch` / `idea`)
+### Render Options (`render` / `batch` / `idea`)
 
 | Option | Description |
 | :--- | :--- |
-| `--preset NAME` / `--prompt TEXT` | Scene preset or custom positive prompt (mutually exclusive; not on `idea`) |
-| `--auto-gate` / `--max-retries N` | Gate, seed retry and eye repair; retry limit defaults to 2 |
+| `--preset NAME` / `--prompt TEXT` | Scene preset or custom positive prompt (mutually exclusive; omitted on `idea`) |
+| `--auto-gate` / `--max-retries N` | Enable quality gate, seed retry, and eye repair; retry limit defaults to 2 |
+| `--candidates N` | Generate `N` Pass 1 (`832×1216`) previews (`1..16`, default `1`) and promote the top CPU-ranked seed through Pass 2 + Stage 2 |
+| `--isolate-stages` | Force Stage 1 and Stage 2 into separate ComfyUI child processes even without IPAdapter |
 | `--pag` | `PerturbedAttentionGuidance` (scale `0.8`; one extra UNet pass per step) |
 | `--port N` | Stage server port (default: configured `quality_port`, 8199) |
-| `--steps` / `--face-steps` / `--hand-steps` | Step overrides |
-| `--guidance-interval [SIGMA]` | Stage 1 runs the conditional pass only (no CFG) once sigma <= SIGMA (default 0.35); ~1.3x faster sampling, pixels change |
+| `--steps` / `--face-steps` / `--hand-steps` | Pass 1 / face / hand step overrides |
+| `--guidance-interval [SIGMA]` | Stage 1 runs the conditional pass only (no CFG) once `sigma <= SIGMA` (default `0.35`); ~1.3× faster sampling, pixels change |
 | `--outfit` `--angle` `--puck` `--magic` | `royal\|cloak\|frozen-bond\|sanctuary\|nightgown`; `auto\|front\|three-quarter\|side\|high-angle\|low-angle`; `none\|ice\|blizzard` |
-| `--reference-mode single\|paired` | Top-cropped single face, or averaged front + three-quarter embeddings |
+| `--reference-mode single\|paired` | Reference mode when opt-in IPAdapter is enabled (top-cropped front face, or averaged front + three-quarter embeddings) |
 | `--hires-bridge lanczos\|anime` | Pass 1→2 pixel bridge |
 | `--checkpoint` `--garment-region` `--upscaler` `--secondary-upscaler` `--upscale-blend` | Checkpoint override; brooch/bodice/full-garment geometry-prior detailer; primary/secondary upscaler and blend |
 
@@ -169,13 +178,13 @@ emilia clean --older-than-hours 1 [--dry-run]     # a running render holds a fil
 
 ## Configuration
 
-Precedence: `EMILIA_*` environment > `--config` / `EMILIA_CONFIG_TOML` > user config (`%APPDATA%\EmiliaStudio\config.toml`, directory overridable via `EMILIA_CONFIG_DIR`) > checkout `config.toml`. Relative TOML paths resolve beside that file. See [`config.example.toml`](config.example.toml) for the template and every environment variable.
+Precedence: `EMILIA_*` environment > `--config` / `EMILIA_CONFIG_TOML` > user config (`%APPDATA%\EmiliaStudio\config.toml`, directory overridable via `EMILIA_CONFIG_DIR`) > checkout `config.toml`. Relative TOML paths resolve beside that file. See [`config.example.toml`](config.example.toml) for the full template and environment variables.
 
 | Section | Keys |
 | :--- | :--- |
 | `[paths]` | `root_dir` `app_dir` `output_dir` `temp_dir` `workflows_dir` `visual_workflows_dir` `conda_python` `ollama_exe` `resources_dir` |
 | `[services]` | `comfy_host` `comfy_port` `quality_port` `ollama_base` `ollama_model` `stage_timeout_s` `stall_timeout_s` (≤0 disables) |
-| `[models]` | `lora_name` (legacy `ultra_lora_name` accepted; missing file fails, no fallback) |
+| `[models]` | `lora_name` (used only when a non-zero LoRA strength is explicitly requested; legacy `ultra_lora_name` accepted; missing file fails, no fallback) |
 
 ---
 
@@ -183,33 +192,32 @@ Precedence: `EMILIA_*` environment > `--config` / `EMILIA_CONFIG_TOML` > user co
 
 Seed `20261027`, `pag=False`, no `--auto-gate`; decoded-pixel SHA-256 (`hashlib.sha256(Image.open(p).tobytes())`):
 
-| Run | Native | Final |
-| :--- | :--- | :--- |
-| `emilia render --seed 20261027` (v3.0 default) | `3b83ca8e5b13678d0fe28952eee99fe96cb6a9983f27d7315d03d5e0d42245a1` | `367f0d23059d4a9ad075383898f9c6e845bf3ad0d257b12286eab3ab1524b4e1` |
+| Run | Native (`1152×1728`) | Final (`2304×3456`) | Reference Timing (CMP 40HX) |
+| :--- | :--- | :--- | :--- |
+| **`emilia render --seed 20261027` (v3.0 default)** | `989fb2997e4a361fffbc805d70fa496e05aed532c6439a4cda4fd01e913e2bcd` | `3cd0df82cb30ee903f53f097c96a0981b1fb5a66bd9a45e5dca43a39151cb5f9` | `~144 s` unified CLI wall (`~70 s` native + `~49 s` finish) |
 
-These hashes hold only on the reference workstation (CMP 40HX, PyTorch 2.13.0+cu130, cuDNN 9.20, the versions in `requirements-inference.txt`); another GPU, driver or library version changes the pixels, so record a new baseline with the same command on a new machine. If a hash differs here, rule out the hardware first: `python gpu_profile.py status` shows clock offsets; `gpu_profile.py reset` (elevated) removes them for a control run. `ultra` hashes and their history are in [PROGRESS.md](PROGRESS.md).
-
----
-
-## Tuning Rationale (community docs checked against local source)
-
-- **CLIP skip**: ComfyUI's `SDXLClipModel` (`app/comfy/sdxl_clip.py`) already takes the penultimate layer of both `clip_l` and `clip_g` (WebUI CLIP Skip 2), matching Illustrious-XL training. Graphs contain no `CLIPSetLastLayer`.
-- **Quality tags**: the Illustrious-XL v0.1 [model card](https://huggingface.co/OnomaAIResearch/Illustrious-xl-early-release-v0) and [technical report](https://arxiv.org/abs/2409.19946) list `worst/bad/average/good/best quality`, `masterpiece`, and year tags such as `newest`; recommended Euler a, 20–28 steps, CFG 5–7.5. v0.1 was trained on comma-separated Danbooru tags only and handles long prose poorly; CLIP behaves close to a bag of words, so adjacent words such as `purple border` or `hawk` activate the matching Danbooru concepts (frame border, bird).
-- **RescaleCFG vs PAG**: at runtime `RescaleCFG` (`sampler_cfg_function`) runs before PAG (`sampler_post_cfg_function`) regardless of node order; PAG's term bypasses RescaleCFG's variance damping, so its scale must stay conservative.
-- **IPAdapter** ([cubiq](https://github.com/cubiq/ComfyUI_IPAdapter_plus)): `V only` scales the attention output without changing the attention distribution; `ease in-out` weights transformer layers and is not a time schedule — `start_at/end_at` are. With one reference image `combine_embeds` has no effect.
-- **Detailers** ([Impact Pack](https://github.com/ltdrdata/ComfyUI-Impact-Pack)): with `guide_size_for=bbox` the crop is scaled by `guide_size / min(bbox)` and then clamped by `max_size`, so a large `crop_factor` leaves far fewer face/hand pixels than `guide_size`; `feather` affects only paste-back, while `noise_mask_feather > 0` softens the sampling mask and enables `DifferentialDiffusion` automatically (still loaded under headless fast boot).
-- **Prompt hygiene (Phase 19)**: the `ultra` outfit text now says `thin purple hem trim` and `yellow emblem`, the negative bans `border, purple border, framed`, `rose-garden` adds `outdoors, blue sky`, and the negative keeps `sitting, kneeling, lying, on back` only when the scene mentions standing or walking (the compiler removes them for any other scene). Seed `20261027` changed from "purple frame + yellow bird + lying, seen from above" to a standing full body; seated/kneeling seeds still occur and `--auto-gate` catches only some of them.
+These hashes hold only on the reference workstation (CMP 40HX, PyTorch 2.13.0+cu130, cuDNN 9.20, and the exact pins in `requirements-inference.txt`); another GPU, driver, or library version changes pixels, so record a fresh baseline on new hardware. If a hash differs here, check hardware state first (`python gpu_profile.py status`; elevated `gpu_profile.py reset` restores driver defaults for a control run). Historical Phase A / `ultra` / `quality` hashes are logged in [PROGRESS.md](PROGRESS.md).
 
 ---
 
-## Lossless Optimizations
+## Tuning Rationale (Controlled A/Bs + Local Source Checks)
 
-All verified to keep decoded pixels unchanged on the fixed seed and the historical 50-image benchmark.
+- **Checkpoint & zero-LoRA/IPAdapter breakthrough (Phase 28 Exp B1)**: 4-scene controlled A/B comparing `NoobAI-XL v1.1` (eps), `NoobAI-XL Vpred v1.0` (v-pred + ZSNR), and `waiIllustriousSDXL_v170` with zero LoRA and zero IPAdapter. `WAI v17.0` won across all 4 scenes, natively rendering Emilia's royal dress and purple V-cuff ankle boots without LoRA/IPAdapter while eliminating outfit bleed on `frozen-bond` and `nightgown` and dropping `~4.46 GiB` of Stage 1 auxiliary models.
+- **Native 2× upscaler (Phase 28 Exp B2)**: 1:1 `2304×3456` crop comparison of `2xNomosUni_span_multijpg_ldl`, `RealESRGAN_x4plus_anime_6B` (4×→0.5×), and `2xNomosUni_esrgan_multijpg`. Native 2× `2xNomosUni_esrgan_multijpg` preserved delicate cheek blush strokes and hair gradients while removing the `4608×6912` intermediate tensor and `ImageScaleBy` downsample.
+- **Anime face segmentation (Phase 28 Exp B3)**: `Anzhc Face seg 640 v4 y11n` hallucinated 13 white roses as small faces on `seed=20261027` (`207.9 s` finish); `segm/Anzhc Face seg 640 v2 y8n.pt` with `drop_size=48` gave zero false positives and the highest true-face confidence (`0.904`).
+- **CLIP skip**: ComfyUI's `SDXLClipModel` (`app/comfy/sdxl_clip.py`) natively takes the penultimate layer of both `clip_l` and `clip_g` (WebUI CLIP Skip 2), matching Illustrious-XL training. Graphs omit `CLIPSetLastLayer`.
+- **RescaleCFG vs PAG**: at runtime `RescaleCFG` (`sampler_cfg_function`) executes before PAG (`sampler_post_cfg_function`) regardless of node order; PAG's term bypasses RescaleCFG variance damping, so its scale stays conservative (`0.8`).
+- **Detailer budgets** ([Impact Pack](https://github.com/ltdrdata/ComfyUI-Impact-Pack)): under `guide_size_for=bbox`, crops scale by `guide_size / min(bbox)` clamped by `max_size`, so crop factors stay tight (`1.6×` face, `2.0×` hands). `feather` only affects paste-back; hands set `noise_mask_feather: 8` (`DifferentialDiffusion` soft mask) to avoid latent seams while `FaceDetailer` explicitly keeps `0`.
+- **Prompt hygiene**: avoids CLIP bag-of-words concept leaks (`thin purple hem trim`, `yellow emblem` instead of frame/bird triggers); upright posture negatives (`sitting, kneeling, lying, on back`) are kept only when the scene requests standing or walking.
 
-- **IPAdapter** (`ipadapter_plus.patch`): precomputed per-layer `(k, v)` projections with immediate release of `image_proj_model` and `to_kvs` weights (~`808 MiB` saved in `quality`, ~`1,616 MiB` in `ultra`), cross-step `(ip_k, ip_v)` fallback cache, `[B,S,1]` broadcast spatial mask, zero-image negative CLIP Vision embedding, per-step `sigma` scalar.
-- **VAE / quantization / upscaler** (`comfyui_core.patch`, 7 files): VAE destination writes and tiled accumulation, `tiled_scale_multidim` mask reuse, 256-row blocked `float32↔uint8`, per-tile GPU transfer in `ImageUpscaleWithModel`, PyAV-free static PNG load, storage-deduplicated `RAMPressureCache` accounting, Windows `PrefetchVirtualMemory` sequential prefetch.
-- **SAM / detection** (`impact_pack.patch`, `impact_subpack.patch`): `meta + mmap + assign` loading, feature cache, `soft_empty_cache()` in `SAMWrapper.release_device()`, no GPU transfer for zero detections, no redundant grayscale copies.
-- **Boot & orchestration** (`engine.py`, `inspector.py`, `app/main.py`, `app/nodes.py`): per-stage custom-node whitelists, only 13 essential `comfy_extras`, `<1 ms` exclusive port check and log-driven readiness, CPU YOLO warm-up and Stage 2 weight read-ahead during Stage 1 sampling, inspection overlapped with process teardown.
+---
+
+## Runtime & Memory Optimizations
+
+- **Unified pure-checkpoint reuse & commit guard** (`engine.py`): executes `POST /free {"unload_models": false, "free_memory": true}` between Stage 1 and Stage 2 (lowering 3-seed batch peak commit to `23.02 / 25.38 GiB`) and reuses one process whenever Windows commit headroom is `>= 5.0 GiB`, falling back automatically to isolated Stage 2 otherwise.
+- **Default FP16 VAE / single-pass tiled VAE / FP16 upscaler**: `sdxl-vae-fp16-fix.safetensors` + single-pass feathered tiled VAE (`EMILIA_FAST_TILED_VAE=1`) + FP16 `channels_last` upscaler (`EMILIA_FP16_UPSCALER=1`).
+- **Core, SAM & IPAdapter patches** (`comfyui_core.patch`, `impact_pack.patch`, `impact_subpack.patch`, `ipadapter_plus.patch`): direct VAE destination writes and tiled accumulation, `tiled_scale_multidim` mask reuse, 256-row L3-blocked `float32↔uint8`, PyAV-free static PNG load, storage-deduplicated `RAMPressureCache` accounting, Windows `PrefetchVirtualMemory` sequential prefetch; SAM `meta + mmap + assign` loading, feature caching, and zero-detection short-circuit; opt-in IPAdapter `(k, v)` precomputation and broadcast spatial masks.
+- **Boot & orchestration** (`engine.py`, `inspector.py`, `app/main.py`, `app/nodes.py`): per-stage custom-node whitelists, 13 essential `comfy_extras` under headless fast boot, `<1 ms` exclusive port check and log-driven readiness, background CPU YOLO warm-up and Stage 2 weight read-ahead during Stage 1 sampling.
 
 ---
 
@@ -222,26 +230,28 @@ workflows/visual/    Emilia_01..10 GUI workflows (09 rewritten by workflows --sy
 workflows/reports/   ablation, image-quality and hardware reports; WORKFLOW_DECISIONS.txt is the decision record
 patches/             4 git patches + emilia_runtime_patches (EmiliaRelativeGarmentSEGS, EmiliaGuidanceInterval, source-signature checks)
 assets/              official_face_center_clean.png + 10 design crops in official_references/
-scripts/             10-seed benchmark runner/evaluator, shared PowerShell interpreter resolver
+scripts/             10-seed benchmark runner/evaluator, shared PowerShell interpreter resolver (EmiliaPython.ps1)
 tests/               9 top-level modules + 5 operator modules in comfy_core/
 packaging/           PyInstaller spec and Windows build script
 render-emilia-quality.ps1 · start-comfyui.ps1 · ollama_comfyui_bridge.py · gpu_profile.py · install-gpu-profile-task.ps1
-config.example.toml · models_manifest.json (11 required models, references, pinned commits and patches, inference torch build) · requirements-inference.txt (exact inference-environment pins)
+config.example.toml · models_manifest.json (8 public required models, references, pinned commits and patches, inference torch build) · requirements-inference.txt (exact inference-environment pins)
 ```
 
 `app/` is ignored by Git. It is not a clean upstream checkout; upgrading ComfyUI or a custom node requires regenerating its patch.
 
-### Optional GPU scheduled task
+### Optional CMP 40HX Safe GPU Profile & Scheduled Task
 
-`install-gpu-profile-task.ps1` stages a protected, versioned Python/pynvml copy under `%ProgramData%\EmiliaGPUProfile\versions\`, runs it with `-I -S`, and audits the ACLs of everything it executes before registering.
+[gpu_profile.py](gpu_profile.py) defaults to a sustained-load safe profile tailored to the **CMP 40HX mining card**: **`175 W` power limit** (below the 184 W default and 220 W VBIOS ceiling), **unlocked stock boost clocks (`+0/+0 MHz`)**, and **`100%` fan target** (measured `71°C` peak single-seed / `87°C` peak warm back-to-back Best-of-3 with zero resets, eliminating the `Kernel-Power 41` hard resets seen at `220 W +105/+500` inside a desktop chassis).
+
+`install-gpu-profile-task.ps1` auto-resolves the inference Python via `scripts/EmiliaPython.ps1`, stages an ACL-protected versioned Python/pynvml copy under `%ProgramData%\EmiliaGPUProfile\versions\`, and runs it with `-I -S`:
 
 ```powershell
-.\install-gpu-profile-task.ps1 -Python <inference-env>\python.exe   # elevated
-.\install-gpu-profile-task.ps1 -Audit                                           # unelevated
-.\install-gpu-profile-task.ps1 -Remove                                          # elevated
+.\install-gpu-profile-task.ps1                                                    # elevated (auto-resolves conda_python from config.toml)
+.\install-gpu-profile-task.ps1 -Audit                                             # unelevated ACL and task audit
+.\install-gpu-profile-task.ps1 -Remove                                            # elevated uninstall
 ```
 
-Reinstall after editing the repository script to update the SYSTEM copy. `-AllowUserWritable` is an insecure opt-out and still fails the audit.
+Re-run elevated after editing `gpu_profile.py` to update the SYSTEM copy. `-AllowUserWritable` is an explicit insecure opt-out that still fails `-Audit`.
 
 ---
 
@@ -259,4 +269,4 @@ python -m pytest app/tests-unit/comfy_test/    # inference environment, after se
 
 - Controller, workflows, patches and tests: [MIT](LICENSE).
 - `app/` (ComfyUI): GPL-3.0.
-- Model weights: their upstream licenses (Illustrious-XL under fair-ai-public-license-1.0-sd, RealESRGAN, Ultralytics YOLOv8, Segment Anything, SDXL-Lightning, …).
+- Model weights: their upstream licenses (WAI Illustrious SDXL / Illustrious-XL `fair-ai-public-license-1.0-sd`, `sdxl-vae-fp16-fix` MIT, `2xNomosUni ESRGAN`, `Anzhc Face Segm`, `Ultralytics YOLOv8`, `Segment Anything`, …).
