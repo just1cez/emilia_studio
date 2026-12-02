@@ -18,11 +18,13 @@ from typing import Any
 import pynvml
 
 EXPECTED_GPU_SUBSTRING = "CMP 40HX"
-POWER_LIMIT_MW = 220_000
-LOCKED_CLOCKS_MHZ = (300, 1980)
+# Safe sustained-load profile (Phase 29 post-reboot audit): 175 W (below 184 W factory default / 220 W VBIOS cliff),
+# stock clocks (+0/+0 MHz, unlocked boost curve), 100% fan target to maintain thermal & PSU headroom across batches.
+POWER_LIMIT_MW = 175_000
+LOCKED_CLOCKS_MHZ: tuple[int, int] | None = None
 FAN_PERCENT = 100
-CORE_OFFSET_KHZ = 105_000
-MEMORY_OFFSET_KHZ = 500_000
+CORE_OFFSET_KHZ = 0
+MEMORY_OFFSET_KHZ = 0
 
 LOG_PATH = Path(__file__).resolve().parent / "temp" / "gpu_profile.log"
 
@@ -143,7 +145,10 @@ def _apply(handle: Any, nvapi: NvApi) -> list[str]:
     if pynvml.nvmlDeviceGetPowerManagementLimit(handle) != POWER_LIMIT_MW:
         pynvml.nvmlDeviceSetPowerManagementLimit(handle, POWER_LIMIT_MW)
         changes.append(f"power_limit={POWER_LIMIT_MW // 1000}W")
-    pynvml.nvmlDeviceSetGpuLockedClocks(handle, *LOCKED_CLOCKS_MHZ)
+    if LOCKED_CLOCKS_MHZ is None:
+        pynvml.nvmlDeviceResetGpuLockedClocks(handle)
+    else:
+        pynvml.nvmlDeviceSetGpuLockedClocks(handle, *LOCKED_CLOCKS_MHZ)
     for fan in range(pynvml.nvmlDeviceGetNumFans(handle)):
         if pynvml.nvmlDeviceGetTargetFanSpeed(handle, fan) != FAN_PERCENT:
             pynvml.nvmlDeviceSetFanSpeed_v2(handle, fan, FAN_PERCENT)

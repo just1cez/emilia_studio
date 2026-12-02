@@ -47,5 +47,5 @@ function Resolve-EmiliaPython {
     if (-not $Found) {
         throw 'Inference Python was not found. Set EMILIA_CONDA_PYTHON or conda_python in config.toml.'
     }
-    return $Found
+    return [IO.Path]::GetFullPath($Found)
 }

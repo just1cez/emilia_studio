@@ -180,6 +180,51 @@ def test_corrupt_ollama_cache_recovers_and_non_emilia_disables_ipa_and_url_schem
         gpu_profile._apply(object(), object())
 
 
+def test_gpu_profile_safe_stock_175w_apply(monkeypatch):
+    import importlib
+    import sys
+    import types
+
+    calls: list[tuple[str, tuple]] = []
+    state = {'power_mw': 220_000, 'fans': [60, 60], 'offsets': (105_000, 500_000)}
+
+    class FakeNvApi:
+        def offsets_khz(self):
+            return state['offsets']
+
+        def set_offsets_khz(self, core, mem):
+            calls.append(('set_offsets_khz', (core, mem)))
+            state['offsets'] = (core, mem)
+
+    stub_pynvml = types.SimpleNamespace(
+        nvmlDeviceGetName=lambda h: b'NVIDIA CMP 40HX',
+        nvmlDeviceGetPowerManagementLimit=lambda h: state['power_mw'],
+        nvmlDeviceSetPowerManagementLimit=lambda h, mw: (calls.append(('set_power', (mw,))), state.__setitem__('power_mw', mw)),
+        nvmlDeviceResetGpuLockedClocks=lambda h: calls.append(('reset_locked_clocks', ())),
+        nvmlDeviceSetGpuLockedClocks=lambda h, lo, hi: calls.append(('set_locked_clocks', (lo, hi))),
+        nvmlDeviceGetNumFans=lambda h: len(state['fans']),
+        nvmlDeviceGetTargetFanSpeed=lambda h, i: state['fans'][i],
+        nvmlDeviceSetFanSpeed_v2=lambda h, i, pct: (calls.append(('set_fan', (i, pct))), state['fans'].__setitem__(i, pct)),
+    )
+    monkeypatch.setitem(sys.modules, 'pynvml', stub_pynvml)
+    monkeypatch.delitem(sys.modules, 'gpu_profile', raising=False)
+    gpu_profile = importlib.import_module('gpu_profile')
+
+    assert gpu_profile.POWER_LIMIT_MW == 175_000
+    assert gpu_profile.LOCKED_CLOCKS_MHZ is None
+    assert gpu_profile.CORE_OFFSET_KHZ == 0
+    assert gpu_profile.MEMORY_OFFSET_KHZ == 0
+    assert gpu_profile.FAN_PERCENT == 100
+
+    changes = gpu_profile._apply(object(), FakeNvApi())
+    assert 'power_limit=175W' in changes
+    assert 'fan0=100%' in changes and 'fan1=100%' in changes
+    assert 'offsets=core+0/mem+0MHz' in changes
+    assert ('reset_locked_clocks', ()) in calls
+    assert not any(name == 'set_locked_clocks' for name, _ in calls)
+    assert state == {'power_mw': 175_000, 'fans': [100, 100], 'offsets': (0, 0)}
+
+
 def test_proportion_angle_priority_and_no_green_color_bleed():
     from emilia_studio.config import DEFAULT_NEGATIVE_PROMPT
 
