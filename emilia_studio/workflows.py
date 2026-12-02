@@ -19,6 +19,7 @@ from .config import (
 
 # Node ids of the image a stage hands to the next one; the engine never hard-codes graph layout.
 NATIVE_OUTPUT_NODE = "9"
+PASS1_CANDIDATE_OUTPUT_NODE = "54"
 EYE_REPAIR_OUTPUT_NODE = "22"
 FINAL_OUTPUT_NODE = "16"
 
@@ -566,6 +567,26 @@ class EmiliaWorkflowBuilder:
                 "filename_prefix": out_prefix,
             },
             "_meta": {"title": "Save 1152x1728 Multi-Scale Base"},
+        }
+        return graph
+
+    def build_pass1_candidate(self, **kwargs: Any) -> Dict[str, Any]:
+        """Build a lightweight Pass 1 (832x1216) preview graph for Best-of-N candidate selection.
+
+        Derived directly from :meth:`build_native` so prompts, checkpoint, VAE, CFG,
+        and Pass 1 sampling remain 100% identical while skipping Pass 2 Hires.fix.
+        """
+        prefix = kwargs.pop("filename_prefix", None) or "emilia/candidates/01_pass1"
+        graph = self.build_native(filename_prefix=prefix, **kwargs)
+        for node_id in ("11", "51", "52", "53", "56", "57", "61", "8", "9"):
+            graph.pop(node_id, None)
+        graph[PASS1_CANDIDATE_OUTPUT_NODE] = {
+            "class_type": "SaveImage",
+            "inputs": {
+                "images": ["50", 0],
+                "filename_prefix": prefix,
+            },
+            "_meta": {"title": "Save 832x1216 Pass 1 Candidate"},
         }
         return graph
 

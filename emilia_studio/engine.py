@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import json
 import math
 import os
@@ -31,14 +32,64 @@ from .workflows import (
     EYE_REPAIR_OUTPUT_NODE,
     FINAL_OUTPUT_NODE,
     NATIVE_OUTPUT_NODE,
+    PASS1_CANDIDATE_OUTPUT_NODE,
     EmiliaWorkflowBuilder,
 )
 
-# Custom nodes each stage may load. Stage 1 and Stage 2 models never share a process.
+# Custom nodes each stage may load. Pure-checkpoint runs may share "unified"; IPAdapter runs isolate stages.
 _STAGE_CUSTOM_NODES: dict[str, tuple[str, ...]] = {
     "native": ("comfyui-ipadapter-plus", "emilia_runtime_patches"),
     "finish": ("comfyui-impact-pack", "comfyui-impact-subpack", "emilia_runtime_patches"),
+    "unified": ("comfyui-impact-pack", "comfyui-impact-subpack", "emilia_runtime_patches"),
 }
+
+# Minimum Windows commit headroom (GiB) required after Stage 1 /free to reuse the live server for Stage 2.
+_MIN_UNIFIED_COMMIT_HEADROOM_GIB = 5.0
+
+
+def _commit_headroom_gib() -> float | None:
+    """Return available Windows system commit headroom in GiB, or None on non-Windows hosts."""
+    if sys.platform != "win32":
+        return None
+    try:
+        class _PerfInfo(ctypes.Structure):
+            _fields_ = [
+                ("cb", ctypes.c_uint32),
+                ("CommitTotal", ctypes.c_size_t),
+                ("CommitLimit", ctypes.c_size_t),
+                ("CommitPeak", ctypes.c_size_t),
+                ("PhysicalTotal", ctypes.c_size_t),
+                ("PhysicalAvailable", ctypes.c_size_t),
+                ("SystemCache", ctypes.c_size_t),
+                ("KernelTotal", ctypes.c_size_t),
+                ("KernelPaged", ctypes.c_size_t),
+                ("KernelNonpaged", ctypes.c_size_t),
+                ("PageSize", ctypes.c_size_t),
+                ("HandleCount", ctypes.c_uint32),
+                ("ProcessCount", ctypes.c_uint32),
+                ("ThreadCount", ctypes.c_uint32),
+            ]
+
+        pi = _PerfInfo()
+        pi.cb = ctypes.sizeof(pi)
+        if not ctypes.windll.psapi.GetPerformanceInfo(ctypes.byref(pi), pi.cb):
+            return None
+        return float((pi.CommitLimit - pi.CommitTotal) * pi.PageSize) / (1024 ** 3)
+    except Exception:
+        return None
+
+
+def _candidate_score(report: InspectionReport, *, framing: str) -> tuple[Any, ...]:
+    """Deterministic quality ranking tuple for Pass 1 Best-of-N candidate selection (higher is better)."""
+    action_rank = {"accept": 2, "repair_eyes": 1, "reject_seed": 0}.get(report.recommended_action, 0)
+    face_ok = 1 if (report.face_count == 1 and not report.multiple_subjects) else 0
+    pose_ok = 1 if report.pose_analysis.get("full_body_complete", True) else 0
+    eyes_ok = 1 if report.eye_color_verified else 0
+    watermark_ok = 0 if report.corner_artifact_analysis.get("suspected_corner_watermark") else 1
+    hands_ok = min(int(report.hand_count), 2) if framing != "portrait" else 0
+    hetero = -(float(report.heterochromia_score) if report.heterochromia_score is not None else 18.0)
+    face_conf = round(float(report.face_confidences[0]) if report.face_confidences else 0.0, 4)
+    return (action_rank, face_ok, pose_ok, eyes_ok, watermark_ok, hands_ok, round(hetero, 2), face_conf)
 
 # Output sizes, seeds and file paths remain controlled by the pipeline contract.
 _NATIVE_OPTION_KEYS = frozenset({
@@ -188,11 +239,22 @@ class _RenderPlan:
     framing: str
     require_pose: bool
     guidance_interval: float | None = None
+    isolate_stages: bool = False
+    candidates: int = 1
 
     @property
     def gated(self) -> bool:
         """Whether inspection findings may change the stage sequence."""
         return not self.strict_seed_lock
+
+    @property
+    def can_share_server(self) -> bool:
+        """Whether Stage 1 and Stage 2 may safely share one ComfyUI process (zero IPAdapter/CLIP-ViT-H)."""
+        return (
+            not self.isolate_stages
+            and self.ipadapter_weight == 0.0
+            and float(self.native_options.get("skirt_ipadapter_weight", 0.0)) == 0.0
+        )
 
 
 @dataclass
@@ -201,6 +263,7 @@ class _RenderItem:
 
     requested_seed: int
     seed: int
+    candidates_evaluated: list[dict[str, Any]] = field(default_factory=list)
     attempts: list[dict[str, Any]] = field(default_factory=list)
     native_graph: dict[str, Any] = field(default_factory=dict)
     generation: dict[str, Any] = field(default_factory=dict)
@@ -214,6 +277,7 @@ class _RenderItem:
     final_report: InspectionReport | None = None
     rejection: str | None = None
     receipt: dict[str, Any] | None = None
+    shared_server: bool = False
 
     @property
     def settled(self) -> bool:
@@ -655,14 +719,15 @@ class EmiliaRenderEngine:
         fp16_vae: bool = True,
         fast_tiled_vae: bool = True,
         guidance_interval: float | None = None,
+        isolate_stages: bool = False,
+        candidates: int = 1,
     ) -> list[dict[str, Any]]:
-        """Render seeds as one Stage 1 process, a CPU gate, then one Stage 2 process.
+        """Render seeds through Stage 1 (native), CPU quality gate, and Stage 2 (finish).
 
-        Every native runs in the Stage 1 process, which exits before the Stage 2
-        process (eye repairs, then finishing) starts, so the two model sets never
-        overlap. Strict seed lock keeps the baseline stage sequence and only records
-        advisory findings. Auto-gating never finishes a rejected native or an
-        unaccepted eye repair.
+        Pure-checkpoint runs (zero IPAdapter/CLIP-ViT-H) reuse one ComfyUI server across
+        Stage 1 and Stage 2 after releasing Stage 1's execution cache via ``/free`` and
+        verifying safe Windows commit headroom (>= 5 GiB); IPAdapter runs and
+        ``--isolate-stages`` always isolate Stage 1 and Stage 2 into separate processes.
         """
         assert self.config.app_dir is not None
         if not seeds:
@@ -674,6 +739,7 @@ class EmiliaRenderEngine:
             max_seed_retries=max_seed_retries, native_options=native_options,
             finish_options=finish_options, native_steps=native_steps, face_steps=face_steps,
             hand_steps=hand_steps, guidance_interval=guidance_interval,
+            isolate_stages=isolate_stages, candidates=candidates,
             flags=RuntimeFlags(bool(fp16_upscaler), bool(fp16_vae), bool(fast_tiled_vae)),
         )
         temp_dir = self.config.temp_dir or self.config.app_dir / "temp"
@@ -682,13 +748,38 @@ class EmiliaRenderEngine:
         items = [_RenderItem(requested_seed=int(seed), seed=int(seed)) for seed in seeds]
         with run_lock(run_dir):
             try:
-                await self._native_wave(plan, items, run_dir)
-                if not plan.auto_eye_repair:
-                    for item in items:
-                        if plan.gated and item.needs_eye_repair:
-                            item.rejection = "Eye repair is required but automatic eye repair is disabled."
-                if any(item.rejection is None for item in items):
-                    await self._finish_wave(plan, items, run_dir)
+                if plan.can_share_server:
+                    needs_isolated_finish = False
+                    async with self._stage_server("unified", run_dir, plan.port, plan.flags) as server:
+                        await self._native_wave(plan, items, run_dir, server=server)
+                        if not plan.auto_eye_repair:
+                            for item in items:
+                                if plan.gated and item.needs_eye_repair:
+                                    item.rejection = "Eye repair is required but automatic eye repair is disabled."
+                        if any(item.rejection is None for item in items):
+                            await self._free_server_memory(server)
+                            headroom = _commit_headroom_gib()
+                            if headroom is not None and headroom < _MIN_UNIFIED_COMMIT_HEADROOM_GIB:
+                                print(
+                                    f"commit-guard: headroom {headroom:.2f} GiB < {_MIN_UNIFIED_COMMIT_HEADROOM_GIB:.1f} GiB; "
+                                    "closing Stage 1 and launching isolated Stage 2.",
+                                    file=sys.stderr, flush=True,
+                                )
+                                needs_isolated_finish = True
+                            else:
+                                for item in items:
+                                    item.shared_server = True
+                                await self._finish_wave(plan, items, run_dir, server=server)
+                    if needs_isolated_finish:
+                        await self._finish_wave(plan, items, run_dir)
+                else:
+                    await self._native_wave(plan, items, run_dir)
+                    if not plan.auto_eye_repair:
+                        for item in items:
+                            if plan.gated and item.needs_eye_repair:
+                                item.rejection = "Eye repair is required but automatic eye repair is disabled."
+                    if any(item.rejection is None for item in items):
+                        await self._finish_wave(plan, items, run_dir)
             finally:
                 persist_error: Exception | None = None
                 for item in items:
@@ -701,6 +792,20 @@ class EmiliaRenderEngine:
                 if persist_error is not None:
                     raise persist_error
         return [item.receipt for item in items if item.receipt is not None]
+
+    async def _free_server_memory(self, server: StageServer) -> None:
+        """Ask ComfyUI to drop Stage 1 execution-cache tensors before Stage 2 while keeping models mapped."""
+        if server.session is None:
+            return
+        try:
+            async with server.session.post(
+                f"{server.base_url}/free",
+                json={"unload_models": False, "free_memory": True},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                await resp.read()
+        except Exception:
+            pass
 
     def _plan(
         self,
@@ -720,12 +825,16 @@ class EmiliaRenderEngine:
         face_steps: int | None,
         hand_steps: int | None,
         guidance_interval: float | None = None,
+        isolate_stages: bool = False,
+        candidates: int = 1,
         flags: RuntimeFlags = RuntimeFlags(),
     ) -> _RenderPlan:
         """Validate a request before any process is launched."""
         assert self.config.app_dir is not None
         if not isinstance(max_seed_retries, int) or max_seed_retries < 0:
             raise ValueError("max_seed_retries must be a nonnegative integer")
+        if isinstance(candidates, bool) or not isinstance(candidates, int) or not 1 <= candidates <= 16:
+            raise ValueError("candidates must be an integer between 1 and 16")
         for name, options, allowed in (
             ("native_options", native_options, _NATIVE_OPTION_KEYS),
             ("finish_options", finish_options, _FINISH_OPTION_KEYS),
@@ -762,6 +871,8 @@ class EmiliaRenderEngine:
                 not strict_seed_lock and framing == "full_body" and requests_upright_pose(positive_prompt)
             ),
             guidance_interval=None if guidance_interval is None else float(guidance_interval),
+            isolate_stages=bool(isolate_stages),
+            candidates=candidates,
         )
 
     def _vae_kwargs(self, plan: _RenderPlan, options: dict[str, Any]) -> dict[str, Any]:
@@ -815,8 +926,92 @@ class EmiliaRenderEngine:
         self.inspector.warmup(run_pose=True)
         self._prewarm_stage2_files_in_ram(plan.flags)
 
-    async def _native_wave(self, plan: _RenderPlan, items: list[_RenderItem], run_dir: Path) -> None:
-        """Stage 1: every seed (and its gate retries) in one process, inspection overlapping the next render."""
+    def _pass1_candidate_graph(self, plan: _RenderPlan, seed: int) -> dict[str, Any]:
+        graph = self.builder.build_pass1_candidate(
+            seed=seed, pag=plan.pag, positive_prompt=plan.positive_prompt,
+            negative_prompt=plan.negative_prompt, ipadapter_weight=plan.ipadapter_weight,
+            **plan.native_options,
+            **self._vae_kwargs(plan, plan.native_options),
+        )
+        if plan.guidance_interval is not None:
+            graph = self.builder.inject_guidance_interval(graph, plan.guidance_interval)
+        return graph
+
+    async def _select_best_candidate(
+        self,
+        server: StageServer,
+        plan: _RenderPlan,
+        item: _RenderItem,
+        *,
+        base_stage: str,
+        start_warmup: Callable[[], None] | None,
+    ) -> None:
+        """Generate N fast Pass 1 (832x1216) previews and promote the highest-scoring seed."""
+        base_w = int(plan.native_options.get("base_width", 832))
+        base_h = int(plan.native_options.get("base_height", 1216))
+        cand_seeds = [(item.seed + i * 100) & 0xFFFFFFFFFFFFFFFF for i in range(plan.candidates)]
+        scored: list[tuple[tuple[Any, ...], int, int, dict[str, Any]]] = []
+        pending_cand: tuple[int, int, Path, float, asyncio.Task[InspectionReport]] | None = None
+
+        async def settle_cand() -> None:
+            nonlocal pending_cand
+            if pending_cand is None:
+                return
+            idx, cseed, cpath, secs, task = pending_cand
+            pending_cand = None
+            rep = await task
+            sc = _candidate_score(rep, framing=plan.framing)
+            entry = {
+                "index": idx + 1,
+                "seed": cseed,
+                "seconds": round(secs, 2),
+                "image": str(cpath),
+                "recommended_action": rep.recommended_action,
+                "face_count": rep.face_count,
+                "hand_count": rep.hand_count,
+                "heterochromia_score": rep.heterochromia_score,
+                "score": list(sc),
+            }
+            item.candidates_evaluated.append(entry)
+            scored.append((sc, -idx, cseed, entry))
+
+        try:
+            for idx, cseed in enumerate(cand_seeds):
+                stage = f"{base_stage}_cand_{idx + 1}"
+                graph = self._pass1_candidate_graph(plan, cseed)
+                res = await self._execute_graph(
+                    server, graph=graph, stage=stage, log_dir=server.home / stage,
+                    on_first_progress=start_warmup if (idx == 0 and start_warmup is not None) else None,
+                )
+                await settle_cand()
+                cpath = _output_path(self._output_dir, res.outputs[PASS1_CANDIDATE_OUTPUT_NODE]["images"][0])
+                task = asyncio.create_task(asyncio.to_thread(
+                    self.inspector.inspect_image, cpath, expected_size=(base_w, base_h),
+                    stage="pass1_candidate", solo_prompt=True, strict_seed_lock=False,
+                    framing=plan.framing, require_full_body_pose=(plan.framing == "full_body" and requests_upright_pose(plan.positive_prompt)),
+                ))
+                pending_cand = (idx, cseed, cpath, res.seconds, task)
+        finally:
+            await settle_cand()
+
+        best_score, _, winner_seed, winner_entry = max(scored, key=lambda row: (row[0], row[1]))
+        item.seed = winner_seed
+        print(
+            f"best-of-{plan.candidates}: selected seed {winner_seed} "
+            f"(action={winner_entry['recommended_action']}, faces={winner_entry['face_count']}, "
+            f"hands={winner_entry['hand_count']}, hetero={winner_entry['heterochromia_score']})",
+            file=sys.stderr, flush=True,
+        )
+
+    async def _native_wave(
+        self,
+        plan: _RenderPlan,
+        items: list[_RenderItem],
+        run_dir: Path,
+        *,
+        server: StageServer | None = None,
+    ) -> None:
+        """Stage 1: every seed (and optional Best-of-N / retries) in one process, overlapping CPU inspection."""
         numbered = len(items) > 1
         can_retry = plan.gated and plan.max_seed_retries > 0
         warmup: asyncio.Task[None] | None = None
@@ -839,16 +1034,26 @@ class EmiliaRenderEngine:
             record(item, report)
             item.rejection = _native_rejection(plan, report)
 
+        server_cm = (
+            contextlib.nullcontext(server)
+            if server is not None
+            else self._stage_server("native", run_dir, plan.port, plan.flags)
+        )
         try:
-            async with self._stage_server("native", run_dir, plan.port, plan.flags) as server:
+            async with server_cm as active_server:
                 for index, item in enumerate(items):
                     base = f"native_{index + 1}" if numbered else "native"
+                    if plan.candidates > 1:
+                        await self._select_best_candidate(
+                            active_server, plan, item, base_stage=base,
+                            start_warmup=start_warmup if warmup is None else None,
+                        )
                     while True:
                         attempt = len(item.attempts) + 1
                         stage = base if attempt == 1 else f"{base}_retry_{attempt}"
                         graph = self._native_graph(plan, item.seed)
                         result = await self._execute_graph(
-                            server, graph=graph, stage=stage, log_dir=server.home / stage,
+                            active_server, graph=graph, stage=stage, log_dir=active_server.home / stage,
                             on_first_progress=start_warmup if warmup is None else None,
                         )
                         await settle()
@@ -887,7 +1092,14 @@ class EmiliaRenderEngine:
                     with contextlib.suppress(Exception):
                         await warmup
 
-    async def _finish_wave(self, plan: _RenderPlan, items: list[_RenderItem], run_dir: Path) -> None:
+    async def _finish_wave(
+        self,
+        plan: _RenderPlan,
+        items: list[_RenderItem],
+        run_dir: Path,
+        *,
+        server: StageServer | None = None,
+    ) -> None:
         """Stage 2: eye repairs, then finishing, sharing one process and one checkpoint load."""
         numbered = len(items) > 1
         pending: tuple[_RenderItem, asyncio.Task[InspectionReport]] | None = None
@@ -905,15 +1117,20 @@ class EmiliaRenderEngine:
                 item.rejection = "Finished image did not pass the quality gate."
             self._persist(plan, item, run_dir)
 
+        server_cm = (
+            contextlib.nullcontext(server)
+            if server is not None
+            else self._stage_server("finish", run_dir, plan.port, plan.flags)
+        )
         try:
-            async with self._stage_server("finish", run_dir, plan.port, plan.flags) as server:
+            async with server_cm as active_server:
                 for index, item in enumerate(items):
                     if not (plan.gated and item.needs_eye_repair):
                         continue
                     assert item.selected is not None
                     stage = f"eye_repair_{index + 1}" if numbered else "eye_repair"
-                    graph = self._eye_repair_graph(plan, item, self._load_image_ref(item.selected, server))
-                    result = await self._execute_graph(server, graph=graph, stage=stage, log_dir=server.home / stage)
+                    graph = self._eye_repair_graph(plan, item, self._load_image_ref(item.selected, active_server))
+                    result = await self._execute_graph(active_server, graph=graph, stage=stage, log_dir=active_server.home / stage)
                     item.eye_repair = result.to_dict()
                     item.selected = _output_path(
                         self._output_dir, item.eye_repair["outputs"][EYE_REPAIR_OUTPUT_NODE]["images"][0]
@@ -928,8 +1145,8 @@ class EmiliaRenderEngine:
                         continue
                     assert item.selected is not None
                     stage = f"finish_{index + 1}" if numbered else "finish"
-                    graph = self._finish_graph(plan, item, self._load_image_ref(item.selected, server))
-                    result = await self._execute_graph(server, graph=graph, stage=stage, log_dir=server.home / stage)
+                    graph = self._finish_graph(plan, item, self._load_image_ref(item.selected, active_server))
+                    result = await self._execute_graph(active_server, graph=graph, stage=stage, log_dir=active_server.home / stage)
                     item.finishing = result.to_dict()
                     item.final = _output_path(
                         self._output_dir, item.finishing["outputs"][FINAL_OUTPUT_NODE]["images"][0]
@@ -967,13 +1184,18 @@ class EmiliaRenderEngine:
             "rejection_reason": item.rejection,
             "guidance": guidance,
             "python": self._python_executable(),
-            "isolation": "Stage 1 process exited before the Stage 2 process started; no model overlap across stages.",
+            "isolation": (
+                "Unified pure-checkpoint process shared across Stage 1 and Stage 2 after /free cache release and commit headroom audit."
+                if item.shared_server
+                else "Stage 1 process exited before the Stage 2 process started; no model overlap across stages."
+            ),
             "native": str(item.native),
             "selected_native": str(item.selected),
             "final": str(item.final) if item.final is not None else None,
             "generation": item.generation,
             "finishing": item.finishing,
             "attempts": item.attempts,
+            **({"candidates_evaluated": item.candidates_evaluated} if item.candidates_evaluated else {}),
             "logs": str(run_dir),
             "receipt_path": str(receipt_path),
             "selected_settings": {
@@ -982,6 +1204,8 @@ class EmiliaRenderEngine:
                 "strict_seed_lock": plan.strict_seed_lock,
                 "auto_eye_repair": plan.auto_eye_repair,
                 "max_seed_retries": plan.max_seed_retries,
+                "isolate_stages": plan.isolate_stages,
+                "candidates": plan.candidates,
                 "native_options": plan.native_options,
                 "finish_options": plan.finish_options,
                 "runtime_flags": {

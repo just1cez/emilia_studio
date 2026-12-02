@@ -22,7 +22,7 @@ from emilia_studio.config import load_config
 from emilia_studio.engine import EmiliaRenderEngine, QualityGateRejected, StageResult, StageServer
 from emilia_studio.inspector import Detections, InspectionRuntimeError, QualityInspector, _ExternalWorker
 from emilia_studio.ledger import ExperimentLedger
-from emilia_studio.workflows import EYE_REPAIR_OUTPUT_NODE, FINAL_OUTPUT_NODE, NATIVE_OUTPUT_NODE
+from emilia_studio.workflows import EYE_REPAIR_OUTPUT_NODE, FINAL_OUTPUT_NODE, NATIVE_OUTPUT_NODE, PASS1_CANDIDATE_OUTPUT_NODE
 
 
 def _unpatched_function(*args, **kwargs):
@@ -174,6 +174,9 @@ def pipeline(tmp_path, monkeypatch):
             node_id, size = FINAL_OUTPUT_NODE, (2304, 3456)
         elif stage.startswith("eye_repair"):
             node_id, size = EYE_REPAIR_OUTPUT_NODE, (1152, 1728)
+        elif "_cand_" in stage:
+            latent = graph.get("5", {}).get("inputs", {})
+            node_id, size = PASS1_CANDIDATE_OUTPUT_NODE, (int(latent.get("width", 832)), int(latent.get("height", 1216)))
         else:
             if "51" in graph:
                 scale = graph["51"]["inputs"]
@@ -185,6 +188,9 @@ def pipeline(tmp_path, monkeypatch):
         _fixture_image(config.output_dir / filename, size, kind)
         return StageResult(stage=stage, prompt_id="pid", seconds=1.0, outputs={node_id: {"images": [{"filename": filename}]}}, submitted_graph=graph)
 
+    import emilia_studio.engine as engine_mod
+
+    monkeypatch.setattr(engine_mod, "_commit_headroom_gib", lambda: 12.0)
     monkeypatch.setattr(engine, "_stage_server", stage_server)
     monkeypatch.setattr(engine, "_execute_graph", execute)
     return engine, sequence, calls, servers
@@ -200,7 +206,7 @@ def test_rejected_seed_exhaustion_never_finishes_and_saves_receipt(pipeline):
     with pytest.raises(QualityGateRejected) as caught:
         asyncio.run(engine.render_pipeline(seed=123, strict_seed_lock=False, max_seed_retries=1))
     assert [name for name, _ in calls] == ["native", "native_retry_2"]
-    assert servers == ["native"]
+    assert servers == ["unified"]
     assert caught.value.receipt_path.parent == engine.config.output_dir
     receipt = json.loads(caught.value.receipt_path.read_text(encoding="utf-8"))
     assert receipt["status"] == "quality_rejected"
@@ -215,7 +221,7 @@ def test_retry_acceptance_reaches_finish(pipeline):
     sequence.extend(["reject", "accept", "accept"])
     receipt = asyncio.run(engine.render_pipeline(seed=123, strict_seed_lock=False, max_seed_retries=1))
     assert [name for name, _ in calls] == ["native", "native_retry_2", "finish"]
-    assert servers == ["native", "finish"]
+    assert servers == ["unified"]
     assert receipt["seed"] == 1123
     assert receipt["quality_inspection"]["final"]["passed"]
 
@@ -251,8 +257,8 @@ def test_eye_repair_is_reinspected_before_finish(pipeline, repaired_kind):
             asyncio.run(operation)
         assert [name for name, _ in calls] == ["native", "eye_repair"]
         assert not caught.value.receipt["quality_inspection"]["repaired"]["passed"]
-    # Eye repair shares the Stage 2 process: never a third server boot.
-    assert servers == ["native", "finish"]
+    # Pure-checkpoint runs reuse a single unified process across Stage 1, eye repair, and Stage 2.
+    assert servers == ["unified"]
 
 
 def test_final_rejection_has_receipt_without_success(pipeline):
@@ -398,7 +404,7 @@ def test_batch_pipeline_reuses_same_stage_sessions_and_isolates_stages(pipeline)
     sequence.extend(["accept"] * 6)
     receipts = asyncio.run(engine.render_batch_pipeline(seeds=[1001, 1002, 1003]))
     assert [r["requested_seed"] for r in receipts] == [1001, 1002, 1003]
-    assert servers == ["native", "finish"]
+    assert servers == ["unified"]
     assert [name for name, _ in calls] == ["native_1", "native_2", "native_3", "finish_1", "finish_2", "finish_3"]
     assert all(Path(r["receipt_path"]).is_file() for r in receipts)
     assert engine.ledger.get_summary_stats()["total_runs"] == 3
@@ -417,7 +423,7 @@ def test_batch_eye_repair_reuses_finish_stage_server_without_extra_boot(pipeline
         )
     )
     assert all(r["status"] == "completed" for r in receipts)
-    assert servers == ["native", "finish"]
+    assert servers == ["unified"]
     assert [name for name, _ in calls] == ["native_1", "native_2", "eye_repair_1", "finish_1", "finish_2"]
     assert receipts[0]["selected_settings"]["runtime_flags"] == {
         "fp16_upscaler": True,
@@ -425,6 +431,42 @@ def test_batch_eye_repair_reuses_finish_stage_server_without_extra_boot(pipeline
         "fast_tiled_vae": True,
     }
     assert receipts[0]["selected_settings"]["overrides"] == {"native_steps": 24, "hand_steps": 16}
+
+
+def test_isolate_stages_ipadapter_and_commit_guard_force_two_processes(pipeline, monkeypatch):
+    import emilia_studio.engine as engine_mod
+
+    engine, sequence, _, servers = pipeline
+    sequence.extend(["accept", "accept"])
+    asyncio.run(engine.render_pipeline(seed=10, isolate_stages=True))
+    assert servers == ["native", "finish"]
+
+    servers.clear()
+    sequence.extend(["accept", "accept"])
+    asyncio.run(engine.render_pipeline(seed=11, ipadapter_weight=0.18))
+    assert servers == ["native", "finish"]
+
+    servers.clear()
+    sequence.extend(["accept", "accept"])
+    monkeypatch.setattr(engine_mod, "_commit_headroom_gib", lambda: 2.0)
+    asyncio.run(engine.render_pipeline(seed=12))
+    assert servers == ["unified", "finish"]
+
+
+def test_pass1_best_of_n_candidate_selection_promotes_winner(pipeline):
+    engine, sequence, calls, servers = pipeline
+    # 3 Pass 1 candidates: cand 1 rejected, cand 2 accepted, cand 3 needs eye repair -> winner is seed 223
+    sequence.extend(["reject", "accept", "repair", "accept", "accept"])
+    receipt = asyncio.run(engine.render_pipeline(seed=123, candidates=3))
+    assert servers == ["unified"]
+    assert [name for name, _ in calls] == ["native_cand_1", "native_cand_2", "native_cand_3", "native", "finish"]
+    assert receipt["requested_seed"] == 123
+    assert receipt["seed"] == 223
+    assert len(receipt["candidates_evaluated"]) == 3
+    assert [c["seed"] for c in receipt["candidates_evaluated"]] == [123, 223, 323]
+    assert calls[3][1]["3"]["inputs"]["seed"] == 223
+    assert "53" not in calls[0][1]
+    assert PASS1_CANDIDATE_OUTPUT_NODE in calls[0][1]
 
 
 def test_unmeasurable_eyes_are_reported_unverified_not_violet(tmp_path):

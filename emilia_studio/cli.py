@@ -75,6 +75,14 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
         "--guidance-interval", type=float, nargs="?", const=0.35, default=None, metavar="SIGMA",
         help="Stage 1 runs the conditional pass only (no CFG) once sigma <= SIGMA (default 0.35); ~1.3x faster sampling, pixels change",
     )
+    parser.add_argument(
+        "--candidates", type=int, default=1, metavar="N",
+        help="Generate N fast Pass 1 (832x1216) previews and promote the highest-scoring seed through Pass 2 + Stage 2 (1..16, default 1)",
+    )
+    parser.add_argument(
+        "--isolate-stages", action="store_true",
+        help="Force Stage 1 and Stage 2 into separate ComfyUI processes even without IPAdapter",
+    )
 
 
 def _add_scene_args(parser: argparse.ArgumentParser) -> None:
@@ -115,6 +123,10 @@ def _pipeline_kwargs(args: argparse.Namespace, config: StudioConfig) -> dict[str
             out[key] = int(value)
     if args.guidance_interval is not None:
         out["guidance_interval"] = args.guidance_interval
+    if args.candidates != 1:
+        out["candidates"] = int(args.candidates)
+    if args.isolate_stages:
+        out["isolate_stages"] = True
     return out
 
 

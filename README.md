@@ -28,7 +28,8 @@ Emilia Studio 在 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 之上编排�
 | :--- | :--- |
 | Stage 1 原生 | 纯底模 `waiIllustriousSDXL_v170.safetensors`（默认零 LoRA / 零 IPAdapter，省去 ~4.46 GiB 载入）：Pass 1 `832×1216`，28 步 `euler_ancestral`/`normal`，CFG 5.0，`RescaleCFG 0.7` → 单遍 `sdxl-vae-fp16-fix` 分块 VAE + 居中裁切 Lanczos → Pass 2 `1152×1728`，18 步 `dpmpp_2m`/`beta`，CFG 4.5，denoise 0.40 |
 | Stage 2 精修与超分 | FaceDetailer（`segm/Anzhc Face seg 640 v2 y8n.pt` 动漫轮廓分割，`768/1024`，裁剪 `1.6×`，`denoise 0.28`，`drop_size 48`）；手部 SAM 裁剪 `2.0×`、`512/1024`、`denoise 0.40` 软掩码（`noise_mask_feather 8`，外扩 `12 px`）；FP16 `channels_last` 原生 2× `2xNomosUni_esrgan_multijpg.safetensors` 直出 `2304×3456` |
-| 创作控制 | 6 个内置场景预设、5 套服装（无需 LoRA 即可纯净还原）、6 种视角、帕克同行、冰魔法、中文自然语言直出 |
+| 创作控制 | 6 个内置场景预设、5 套服装（无需 LoRA 即可纯净还原）、6 种视角、帕克同行、冰魔法、中文自然语言直出、`--candidates N` Pass 1 择优 |
+| 进程调度 | 默认纯底模单进程复用 Stage 1+2（`/free` 释放缓存 + Windows 提交内存余量 `>= 5.0 GiB` 自动保护；低余量、`--isolate-stages` 或启用 IPAdapter 时自动回退双进程隔离） |
 
 ---
 
