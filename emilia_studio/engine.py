@@ -142,6 +142,37 @@ _FINISH_OPTION_KEYS = frozenset({
 })
 
 
+_STARTUP_READY_MARKER = b"To see the GUI go to:"
+_LOG_SCAN_CHUNK_BYTES = 64 * 1024
+
+
+def _scan_appended_log(
+    path: Path, offset: int, carry: bytes
+) -> tuple[int, bytes, bool]:
+    """Find the startup marker without rereading the existing log."""
+    try:
+        with path.open("rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            if size < offset:
+                offset = 0
+                carry = b""
+            stream.seek(offset)
+            while offset < size:
+                chunk = stream.read(min(_LOG_SCAN_CHUNK_BYTES, size - offset))
+                if not chunk:
+                    break
+                offset += len(chunk)
+                window = carry + chunk
+                if _STARTUP_READY_MARKER in window:
+                    return offset, b"", True
+                keep = len(_STARTUP_READY_MARKER) - 1
+                carry = window[-keep:] if keep else b""
+    except OSError:
+        pass
+    return offset, carry, False
+
+
 def _output_path(output_dir: Path, meta: dict[str, Any]) -> Path:
     """Resolve SaveImage metadata against the directory passed to ComfyUI."""
     return output_dir / meta.get("subfolder", "") / meta["filename"]
@@ -855,17 +886,17 @@ class EmiliaRenderEngine:
                     deadline = time.monotonic() + 300
                     log_ready_deadline = time.monotonic() + 25.0
                     log_seen_ready = False
+                    log_offset = 0
+                    log_carry = b""
                     while True:
                         if process.poll() is not None:
                             raise RuntimeError(
                                 f"{stage} server exited; see {server_log_path}"
                             )
                         if not log_seen_ready and time.monotonic() < log_ready_deadline:
-                            try:
-                                if server_log_path.is_file() and "To see the GUI go to:" in server_log_path.read_text(encoding="utf-8", errors="ignore"):
-                                    log_seen_ready = True
-                            except OSError:
-                                pass
+                            log_offset, log_carry, log_seen_ready = _scan_appended_log(
+                                server_log_path, log_offset, log_carry
+                            )
                             if not log_seen_ready:
                                 await asyncio.sleep(0.025)
                                 continue
