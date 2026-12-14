@@ -148,6 +148,121 @@ def test_posture_bans_follow_the_requested_scene():
     assert {'sitting', 'kneeling', 'lying', 'on back'} <= default
 
 
+def test_non_upright_ideas_and_creative_prompts_omit_standing_lead(tmp_path, monkeypatch):
+    from emilia_studio import cli as cli_mod
+    from emilia_studio import compiler as compiler_mod
+    from emilia_studio.config import requests_upright_pose
+    from emilia_studio.engine import EmiliaRenderEngine, RuntimeFlags
+
+    assert requests_upright_pose(None) is True
+    assert requests_upright_pose('standing on a balcony') is True
+    assert requests_upright_pose('relying on magic while standing on a path') is True
+    assert requests_upright_pose('understanding magic, reading book') is False
+    assert requests_upright_pose('sitting on a bench near a standing lamp') is False
+
+    cfg = load_config()
+    cfg.temp_dir = tmp_path
+    compiler = OllamaPromptCompiler(cfg)
+    seated_full = compiler.build_emilia_prompt('reading book, sitting pose', 'full_body')
+    assert 'standing' not in {t.strip().casefold() for t in seated_full.split(',')}
+    assert 'boots' in seated_full
+    standing_full = compiler.build_emilia_prompt('standing in garden', 'full_body')
+    assert 'standing' in {t.strip().casefold() for t in standing_full.split(',')}
+
+    monkeypatch.setattr(
+        compiler_mod, 'http_json',
+        lambda *a, **kw: {'message': {'content': 'reading book, sitting pose, holding book with both hands, cozy library'}},
+    )
+    spec = compiler.compile_idea('emilia看书', use_cache=False)
+    assert 'standing' not in {t.strip().casefold() for t in spec.positive_prompt.split(',')}
+    assert 'sitting' not in {t.strip().casefold() for t in spec.negative_prompt.split(',')}
+
+    engine = EmiliaRenderEngine(config=cfg)
+    plan = engine._plan(
+        port=8199, pag=False,
+        positive_prompt=spec.positive_prompt, negative_prompt=spec.negative_prompt,
+        ipadapter_weight=0.0, user_idea='emilia看书', strict_seed_lock=False, auto_eye_repair=True,
+        max_seed_retries=2, native_options={'framing': spec.framing}, finish_options=None,
+        native_steps=None, face_steps=None, hand_steps=None, flags=RuntimeFlags(),
+    )
+    assert plan.require_pose is False
+
+    captured: dict[str, object] = {}
+
+    async def fake_render(self, **kwargs):
+        captured.update(kwargs)
+        return {}
+
+    monkeypatch.setattr('emilia_studio.engine.EmiliaRenderEngine.render_pipeline', fake_render)
+    assert cli_mod.main(['render', '--prompt', 'sitting on a bench reading', '--outfit', 'royal', '--auto-gate']) == 0
+    assert 'standing' not in {t.strip().casefold() for t in str(captured['positive_prompt']).split(',')}
+    assert 'sitting' not in {t.strip().casefold() for t in str(captured['negative_prompt']).split(',')}
+
+    captured.clear()
+    assert cli_mod.main(['render', '--prompt', 'portrait, close-up, reading a book', '--outfit', 'royal']) == 0
+    assert captured['native_options']['framing'] == 'portrait'
+
+
+def test_pose_and_framing_intent_is_source_first_and_object_bounded(tmp_path, monkeypatch):
+    from emilia_studio import cli as cli_mod
+    from emilia_studio import compiler as compiler_mod
+    from emilia_studio.config import pose_intent, requests_standing_pose, requests_upright_pose
+
+    assert pose_intent("她坐在长椅上") == "non_upright"
+    assert pose_intent("她行走在花园小径") == "walking"
+    assert requests_upright_pose("standing-lamp, background") is False
+    assert requests_upright_pose("walking path, stone bridge") is False
+    assert requests_standing_pose("walking through a garden") is False
+    assert requests_standing_pose("standing in a garden") is True
+    assert requests_upright_pose("站立在花园") is True
+    assert requests_upright_pose("坐着看书") is False
+
+    cfg = load_config()
+    cfg.temp_dir = tmp_path
+    monkeypatch.setattr(
+        compiler_mod,
+        "http_json",
+        lambda *a, **kw: {"message": {"content": "portrait, standing, reading book"}},
+    )
+    spec = OllamaPromptCompiler(cfg).compile_idea("爱蜜莉雅全身坐在长椅上", use_cache=False)
+    assert spec.framing == "full_body"
+    assert spec.pose_intent == "non_upright"
+    tags = {tag.strip().casefold() for tag in spec.positive_prompt.split(",")}
+    assert "standing" not in tags
+    assert "sitting" in tags
+    assert "sitting" not in {tag.strip().casefold() for tag in spec.negative_prompt.split(",")}
+
+    captured: dict[str, object] = {}
+
+    async def fake_render(self, **kwargs):
+        captured.update(kwargs)
+        return {}
+
+    monkeypatch.setattr("emilia_studio.engine.EmiliaRenderEngine.render_pipeline", fake_render)
+    assert cli_mod.main(["render", "--prompt", "walking through a garden"]) == 0
+    assert captured["native_options"]["framing"] == "full_body"
+    assert "standing" not in {tag.strip().casefold() for tag in str(captured["positive_prompt"]).split(",")}
+
+    async def fake_batch(self, *, seeds, **kwargs):
+        captured.update(kwargs)
+        return [
+            {
+                "requested_seed": seeds[0],
+                "seed": seeds[0],
+                "status": "completed",
+                "generation": {},
+                "finishing": {},
+                "final": None,
+                "selected_native": None,
+            }
+        ]
+
+    monkeypatch.setattr("emilia_studio.engine.EmiliaRenderEngine.render_batch_pipeline", fake_batch)
+    assert cli_mod.main(["batch", "--seeds", "11", "--prompt", "坐着读书"]) == 0
+    assert captured["native_options"]["framing"] == "full_body"
+    assert "standing" not in {tag.strip().casefold() for tag in str(captured["positive_prompt"]).split(",")}
+
+
 def test_corrupt_ollama_cache_recovers_and_non_emilia_disables_ipa_and_url_scheme_guard(tmp_path, monkeypatch):
     import importlib
     import sys

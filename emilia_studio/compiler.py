@@ -20,10 +20,14 @@ from .config import (
     EMILIA_MAGIC_TAGS,
     EMILIA_OUTFIT_MODES,
     FRAMING_LEADS,
+    FULL_BODY_NON_UPRIGHT_LEAD,
     STYLE_HINTS,
     StudioConfig,
+    align_pose_tags,
     drop_unrequested_posture_negatives,
     load_config,
+    pose_intent,
+    requests_standing_pose,
 )
 
 _IDEA_TAG_MEM_CACHE: dict[str, str] = {}
@@ -49,6 +53,7 @@ class CompiledPromptSpec:
     recommended_ipadapter_weight: float = 0.0
     recommended_pag: bool = False
     model_used: str = "qwen3.5:9b"
+    pose_intent: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -223,13 +228,16 @@ class OllamaPromptCompiler:
     def infer_composition_hints(
         self, idea: str, tags: str, *, outfit: str = "royal"
     ) -> tuple[str, float]:
-        """Infer framing (portrait/upper_body/full_body) and optimal IPAdapter face weight."""
-        combined = f"{idea} {tags}".casefold()
+        """Infer framing from source intent first, then generated tags."""
         outfit_ipa = float(EMILIA_OUTFIT_MODES.get(outfit, {}).get("ipadapter_weight", 0.0))
-        if any(k in combined for k in ("特写", "头像", "面部", "close-up", "portrait", "face focus")):
-            return "portrait", max(0.20, outfit_ipa) if outfit_ipa > 0 else 0.0
-        if any(k in combined for k in ("半身", "腰部以上", "upper body", "cowboy shot", "medium shot")):
-            return "upper_body", outfit_ipa
+        for candidate in (idea, tags):
+            normalized = candidate.casefold().replace("-", " ").replace("_", " ")
+            if any(k in normalized for k in ("特写", "头像", "面部", "大头照", "close up", "closeup", "portrait", "face focus", "headshot")):
+                return "portrait", max(0.20, outfit_ipa) if outfit_ipa > 0 else 0.0
+            if any(k in normalized for k in ("半身", "腰部以上", "上半身", "upper body", "cowboy shot", "medium shot")):
+                return "upper_body", outfit_ipa
+            if any(k in normalized for k in ("全身", "从头到脚", "full body", "head to toe", "long shot")):
+                return "full_body", outfit_ipa
         return "full_body", outfit_ipa
 
     def build_emilia_prompt(
@@ -260,11 +268,14 @@ class OllamaPromptCompiler:
                 for tag in identity.split(",")
                 if not any(word in tag for word in ("skirt", "stockings", "boots", "thighs", "zettai", "coattails", "legs"))
             )
-        framing_lead = FRAMING_LEADS[framing]
         if outfit == "nightgown" and framing == "full_body":
             framing_lead = "full body, entire figure visible, generous headroom, natural proportions"
+        elif framing == "full_body" and not requests_standing_pose(scene_and_pose_tags):
+            framing_lead = FULL_BODY_NON_UPRIGHT_LEAD
         elif outfit not in ("royal", "sanctuary") and framing == "upper_body":
             framing_lead = "upper body, cowboy shot, generous headroom above head, entire head, waist, and upper dress visible in frame"
+        else:
+            framing_lead = FRAMING_LEADS[framing]
         subject = "1girl, solo" if companion == "none" else "1girl, one human girl with one small cat spirit companion"
         return deduplicate_tags(
             f"masterpiece, best quality, newest, absurdres, {subject}, {framing_lead}, "
@@ -409,6 +420,7 @@ class OllamaPromptCompiler:
                         pass
 
         emilia_flag = is_emilia_request(idea, self.config.emilia_aliases)
+        raw_tags = align_pose_tags(idea, raw_tags)
         framing, ipa_weight = self.infer_composition_hints(idea, raw_tags, outfit=outfit)
         if not emilia_flag:
             ipa_weight = 0.0
@@ -452,4 +464,5 @@ class OllamaPromptCompiler:
             recommended_ipadapter_weight=ipa_weight,
             recommended_pag=False,
             model_used=self.config.ollama_model,
+            pose_intent=pose_intent(idea),
         )

@@ -138,13 +138,15 @@ def _scene_kwargs(args: argparse.Namespace, config: StudioConfig) -> dict[str, A
     prompt, negative, ipadapter_weight = args.prompt, None, None
     native_options: dict[str, Any] | None = None
     finish_options: dict[str, Any] | None = None
-    if args.preset or creative:
+    if args.preset or args.prompt is not None or creative:
         outfit, angle, framing = args.outfit or "royal", args.angle or "auto", "full_body"
         scene = args.prompt
+        compiler = OllamaPromptCompiler(config)
         if scene is None:
             preset = BUILTIN_SCENE_PRESETS[args.preset or DEFAULT_SCENE_PRESET]
             scene, framing = preset["tags"], preset["framing"]
-        compiler = OllamaPromptCompiler(config)
+        else:
+            framing, _ = compiler.infer_composition_hints(scene, scene, outfit=outfit)
         prompt = compiler.build_emilia_prompt(
             scene, framing, outfit=outfit, companion="puck" if args.puck else "none",
             magic=args.magic or "none", angle=angle,

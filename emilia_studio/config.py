@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -52,6 +54,7 @@ FRAMING_LEADS: dict[str, str] = {
         "portrait, upper body, generous headroom above head, entire head and hair flower fully in frame"
     ),
 }
+FULL_BODY_NON_UPRIGHT_LEAD: str = "full body, medium-long shot, head to toe, boots visible"
 
 DEFAULT_POSITIVE_PROMPT: str = (
     "masterpiece, best quality, newest, absurdres, 1girl, solo, "
@@ -80,15 +83,128 @@ DEFAULT_NEGATIVE_PROMPT: str = (
 # Opposite-posture bans in DEFAULT_NEGATIVE_PROMPT. Kept only when the prompt asks for a
 # standing/walking figure, so a scene that wants her seated or reclining is never negated.
 _POSTURE_NEGATIVES = frozenset({"sitting", "kneeling", "lying", "on back"})
-_UPRIGHT_CUES = ("standing", "walking")
+_ENGLISH_POSE_RE = re.compile(
+    r"(?<![a-z])(?P<cue>standing|stand|walking|walk|strolling|stroll|"
+    r"sitting|seated|sit|kneeling|kneel|lying|reclining|crouching|squatting|"
+    r"on\s+back)(?![a-z])",
+    re.IGNORECASE,
+)
+_CHINESE_UPRIGHT_RE = re.compile(r"站立|站着|站在|站姿|行走|走路|走着|步行|行进|漫步|徒步")
+_CHINESE_NON_UPRIGHT_RE = re.compile(
+    r"坐着|坐在|坐姿|坐下|跪着|跪在|跪坐|跪姿|躺着|躺在|躺姿|卧姿|侧躺|躺卧|"
+    r"趴着|趴在|蹲着|蹲在|蹲姿|蹲下|蜷缩|倚靠|靠坐|半躺"
+)
+_POSE_OBJECT_RE = re.compile(
+    r"\b(?:standing|stand|walking|walk|sitting|seated|sit|lying)\s+"
+    r"(?:lamp|light|lights|desk|table|stick|cane|path|road|trail|way|"
+    r"room|area|water|stone|stones|tree|trees|sign|statue|background)\b"
+)
+_CHINESE_POSE_OBJECT_RE = re.compile(
+    r"(?:站立|站着|行走|走路|步行|坐着|躺着|蹲着)"
+    r"(?:式|的)?(?:台灯|路灯|灯|桌|书桌|路径|小径|道路|房间|区域|水面|石头|树|雕像)"
+)
+_ENGLISH_UPRIGHT_CUES = frozenset({"standing", "stand"})
+_ENGLISH_WALKING_CUES = frozenset({"walking", "walk", "strolling", "stroll"})
+_ENGLISH_NON_UPRIGHT_CUES = frozenset(
+    {"sitting", "seated", "sit", "kneeling", "kneel", "lying", "reclining", "crouching", "squatting", "on back"}
+)
+
+
+def _normalize_pose_text(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    return re.sub(r"[-_/]+", " ", normalized)
+
+
+def _english_pose_intent(value: str) -> tuple[str | None, str | None]:
+    text = _normalize_pose_text(value)
+    non_upright: list[re.Match[str]] = []
+    upright: list[re.Match[str]] = []
+    for match in _ENGLISH_POSE_RE.finditer(text):
+        if _POSE_OBJECT_RE.match(text, match.start()):
+            continue
+        cue = match.group("cue").casefold()
+        (non_upright if cue in _ENGLISH_NON_UPRIGHT_CUES else upright).append(match)
+    if non_upright:
+        cue = non_upright[0].group("cue").casefold()
+        return "non_upright", cue
+    if upright:
+        cue = upright[0].group("cue").casefold()
+        return ("walking" if cue in _ENGLISH_WALKING_CUES else "standing"), cue
+    return None, None
+
+
+def pose_intent(scene_and_pose_tags: str | None) -> str | None:
+    """Return explicit target posture: ``standing``, ``walking`` or ``non_upright``.
+
+    English cues are word bounded after Unicode normalization. Chinese cues are
+    intentionally phrase-bounded and object/background compounds are ignored.
+    """
+    if scene_and_pose_tags is None:
+        return "standing"
+    text = _normalize_pose_text(scene_and_pose_tags)
+    if _CHINESE_POSE_OBJECT_RE.search(text):
+        text = _CHINESE_POSE_OBJECT_RE.sub("", text)
+    non_match = _CHINESE_NON_UPRIGHT_RE.search(text)
+    up_match = _CHINESE_UPRIGHT_RE.search(text)
+    english_intent, _ = _english_pose_intent(text)
+    if non_match:
+        return "non_upright"
+    if up_match:
+        cue = up_match.group(0)
+        return "walking" if cue in {"行走", "走路", "走着", "步行", "行进", "漫步", "徒步"} else "standing"
+    return english_intent
+
+
+def canonical_pose_tag(scene_and_pose_tags: str | None) -> str | None:
+    """Return one stable English pose tag for an explicit source intent."""
+    intent = pose_intent(scene_and_pose_tags)
+    if intent == "walking":
+        return "walking"
+    if intent == "standing":
+        return "standing"
+    if intent == "non_upright":
+        text = _normalize_pose_text(scene_and_pose_tags or "")
+        if re.search(r"(?:lying|reclining|on\s+back|躺|卧|趴|半躺)", text):
+            return "lying"
+        if re.search(r"(?:kneeling|kneel|跪)", text):
+            return "kneeling"
+        if re.search(r"(?:crouching|squatting|蹲)", text):
+            return "crouching"
+        return "sitting"
+    return None
+
+
+def requests_standing_pose(scene_and_pose_tags: str | None) -> bool:
+    """Whether a full-body lead may explicitly say ``standing``."""
+    return pose_intent(scene_and_pose_tags) == "standing"
 
 
 def requests_upright_pose(scene_and_pose_tags: str | None) -> bool:
-    """Whether the prompt/scene requests a standing or walking figure.
+    """Whether the prompt/scene requests a standing or walking figure."""
+    return pose_intent(scene_and_pose_tags) in {"standing", "walking"}
 
-    ``None`` means the built-in standing scene.
-    """
-    return scene_and_pose_tags is None or any(cue in scene_and_pose_tags.casefold() for cue in _UPRIGHT_CUES)
+
+def align_pose_tags(source_idea: str | None, generated_tags: str) -> str:
+    """Keep generated pose tags consistent with explicit source posture intent."""
+    source_intent = pose_intent(source_idea)
+    if source_intent is None:
+        return generated_tags
+    kept: list[str] = []
+    for tag in generated_tags.split(","):
+        clean = tag.strip()
+        if not clean:
+            continue
+        generated_intent = pose_intent(clean)
+        if source_intent == "non_upright":
+            if generated_intent in {"standing", "walking"}:
+                continue
+        elif generated_intent is not None and generated_intent != source_intent:
+            continue
+        kept.append(clean)
+    canonical = canonical_pose_tag(source_idea)
+    if canonical and not any(pose_intent(tag) == source_intent for tag in kept):
+        kept.append(canonical)
+    return ", ".join(kept)
 
 
 def drop_unrequested_posture_negatives(negative: str, scene_and_pose_tags: str | None) -> str:
