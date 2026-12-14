@@ -47,6 +47,17 @@ _STAGE_CUSTOM_NODES: dict[str, tuple[str, ...]] = {
 
 # Minimum Windows commit headroom (GiB) required after Stage 1 /free to reuse the live server for Stage 2.
 _MIN_UNIFIED_COMMIT_HEADROOM_GIB = 5.0
+_MIN_OUTPUT_FREE_BYTES = 256 * 1024 * 1024
+_MODEL_INPUT_ROOTS: dict[tuple[str, str], str] = {
+    ("CheckpointLoaderSimple", "ckpt_name"): "checkpoints",
+    ("VAELoader", "vae_name"): "vae",
+    ("LoraLoader", "lora_name"): "loras",
+    ("IPAdapterModelLoader", "ipadapter_file"): "ipadapter",
+    ("CLIPVisionLoader", "clip_name"): "clip_vision",
+    ("UpscaleModelLoader", "model_name"): "upscale_models",
+    ("UltralyticsDetectorProvider", "model_name"): "ultralytics",
+    ("SAMLoader", "model_name"): "sams",
+}
 
 
 def _commit_headroom_gib() -> float | None:
@@ -387,6 +398,173 @@ class EmiliaRenderEngine:
                 f"{stage}: required custom nodes missing from {cn_root}: {', '.join(missing)}"
             )
         return list(desired)
+    @staticmethod
+    def _validate_graph_contract(
+        graph: dict[str, Any], *, stage: str, output_node: str
+    ) -> None:
+        """Reject malformed API graphs before ComfyUI can load any model."""
+        if not graph:
+            raise ValueError(f"{stage}: builder returned an empty graph")
+        for node_id, node in graph.items():
+            if not isinstance(node_id, str) or not isinstance(node, dict):
+                raise ValueError(f"{stage}: graph node {node_id!r} is malformed")
+            if not isinstance(node.get("class_type"), str) or not isinstance(node.get("inputs"), dict):
+                raise ValueError(f"{stage}: graph node {node_id} is malformed")
+            for input_name, value in node["inputs"].items():
+                if not isinstance(value, list) or len(value) != 2:
+                    continue
+                ref_node, output_index = value
+                if (
+                    str(ref_node) not in graph
+                    or isinstance(output_index, bool)
+                    or not isinstance(output_index, int)
+                    or output_index < 0
+                ):
+                    raise ValueError(
+                        f"{stage}: graph node {node_id} input {input_name!r} "
+                        f"references missing or invalid output {value!r}"
+                    )
+        output = graph.get(output_node)
+        if not isinstance(output, dict) or output.get("class_type") != "SaveImage":
+            raise ValueError(f"{stage}: graph contract requires SaveImage output node {output_node}")
+        images = (output.get("inputs") or {}).get("images")
+        if (
+            not isinstance(images, list)
+            or len(images) != 2
+            or str(images[0]) not in graph
+            or isinstance(images[1], bool)
+            or not isinstance(images[1], int)
+            or images[1] < 0
+        ):
+            raise ValueError(f"{stage}: SaveImage output node {output_node} has an invalid images link")
+
+    @staticmethod
+    def _graph_model_paths(graph: dict[str, Any]) -> list[Path]:
+        """Resolve model-loader inputs without hashing or importing model runtimes."""
+        paths: list[Path] = []
+        for node in graph.values():
+            class_type = node.get("class_type")
+            inputs = node.get("inputs") or {}
+            for (expected_class, input_name), category in _MODEL_INPUT_ROOTS.items():
+                if class_type != expected_class or input_name not in inputs:
+                    continue
+                name = inputs[input_name]
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError(
+                        f"model loader {class_type}.{input_name} must name a model file"
+                    )
+                normalized = name.replace("\\", "/")
+                if (
+                    normalized.startswith("/")
+                    or ":" in normalized
+                    or any(part in ("", ".", "..") for part in normalized.split("/"))
+                ):
+                    raise ValueError(
+                        f"model loader {class_type}.{input_name} has an invalid path {name!r}"
+                    )
+                paths.append(Path(category, *normalized.split("/")))
+        return paths
+
+    def _validate_preflight_resources(
+        self,
+        plan: _RenderPlan,
+        *,
+        native_graph: dict[str, Any],
+        finish_graph: dict[str, Any],
+    ) -> None:
+        """Check runtime files and bounded local storage prerequisites before launch."""
+        assert self.config.app_dir is not None
+        app_dir = self.config.app_dir.resolve()
+        main_path = app_dir / "main.py"
+        if not app_dir.is_dir() or not main_path.is_file():
+            raise RuntimeError(f"preflight: ComfyUI app/main.py is missing: {main_path}")
+        self._stage_custom_node_whitelist("native")
+        self._stage_custom_node_whitelist("finish")
+
+        missing_models: list[str] = []
+        for stage, graph in (("native", native_graph), ("finish", finish_graph)):
+            for relative in self._graph_model_paths(graph):
+                path = app_dir / "models" / relative
+                if not path.is_file():
+                    missing_models.append(f"{stage}: {path}")
+        if getattr(self.inspector, "use_yolo", False):
+            inspector_paths = [
+                ("inspector: face", getattr(self.inspector, "face_model_path", None)),
+                ("inspector: hand", getattr(self.inspector, "hand_model_path", None)),
+            ]
+            if plan.require_pose:
+                inspector_paths.append(
+                    ("inspector: pose", getattr(self.inspector, "pose_model_path", None))
+                )
+            for label, path in inspector_paths:
+                if path is None or not Path(path).is_file():
+                    missing_models.append(f"{label}: {path}")
+        if missing_models:
+            raise RuntimeError("preflight: required model paths are missing: " + "; ".join(missing_models))
+
+        missing_references: list[str] = []
+        for node in native_graph.values():
+            if node.get("class_type") != "LoadImage":
+                continue
+            image_name = (node.get("inputs") or {}).get("image")
+            if not isinstance(image_name, str):
+                raise ValueError("native: LoadImage image path is not a string")
+            image_path = Path(image_name)
+            if not image_path.is_absolute():
+                image_path = app_dir / "input" / image_path
+            if not image_path.is_file():
+                missing_references.append(str(image_path))
+        if missing_references:
+            raise RuntimeError("native: required reference paths are missing: " + ", ".join(missing_references))
+
+        for label, directory in (
+            ("output", self._output_dir),
+            ("temp", (self.config.temp_dir or app_dir / "temp").resolve()),
+        ):
+            try:
+                directory.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise RuntimeError(f"preflight: {label} directory is not writable: {directory}") from exc
+            if not os.access(directory, os.W_OK):
+                raise RuntimeError(f"preflight: {label} directory is not writable: {directory}")
+        try:
+            free_bytes = shutil.disk_usage(self._output_dir).free
+        except OSError as exc:
+            raise RuntimeError(
+                f"preflight: cannot check free space for output directory {self._output_dir}"
+            ) from exc
+        if free_bytes < _MIN_OUTPUT_FREE_BYTES:
+            raise RuntimeError(
+                f"preflight: output directory has only {free_bytes} bytes free; "
+                f"at least {_MIN_OUTPUT_FREE_BYTES} bytes are required"
+            )
+
+    def _preflight(self, plan: _RenderPlan, *, seed: int, output_prefix: str) -> None:
+        """Build and audit every selected stage graph before creating a child."""
+        try:
+            native_graph = self._native_graph(plan, seed, f"{output_prefix}/native")
+            self._validate_graph_contract(native_graph, stage="native", output_node=NATIVE_OUTPUT_NODE)
+            if plan.candidates > 1:
+                candidate_graph = self._pass1_candidate_graph(
+                    plan, seed, f"{output_prefix}/candidate_1"
+                )
+                self._validate_graph_contract(
+                    candidate_graph, stage="native candidate", output_node=PASS1_CANDIDATE_OUTPUT_NODE
+                )
+            preflight_item = _RenderItem(
+                requested_seed=seed, seed=seed, output_prefix=output_prefix, native_graph=native_graph
+            )
+            finish_graph = self._finish_graph(plan, preflight_item, f"{output_prefix}/native.png")
+            self._validate_graph_contract(finish_graph, stage="finish", output_node=FINAL_OUTPUT_NODE)
+            if plan.auto_eye_repair:
+                repair_graph = self._eye_repair_graph(plan, preflight_item, f"{output_prefix}/native.png")
+                self._validate_graph_contract(repair_graph, stage="eye repair", output_node=EYE_REPAIR_OUTPUT_NODE)
+        except (TypeError, ValueError, KeyError) as exc:
+            message = str(exc)
+            if message.startswith(("native:", "finish:", "eye repair:")):
+                raise
+            raise ValueError(f"preflight builder validation failed: {exc}") from exc
+        self._validate_preflight_resources(plan, native_graph=native_graph, finish_graph=finish_graph)
 
     def _prewarm_stage2_files_in_ram(self, flags: RuntimeFlags) -> None:
         """Sequentially read Stage 2 exclusive model files into OS standby RAM cache while HDD is idle during Stage 1."""
@@ -764,9 +942,20 @@ class EmiliaRenderEngine:
         verifying safe Windows commit headroom (>= 5 GiB); IPAdapter runs and
         ``--isolate-stages`` always isolate Stage 1 and Stage 2 into separate processes.
         """
-        assert self.config.app_dir is not None
+        if isinstance(seeds, (str, bytes)) or not isinstance(seeds, list):
+            raise TypeError("seeds must be a list of non-negative 64-bit integers")
         if not seeds:
             raise ValueError("seeds must not be empty")
+        for index, seed_value in enumerate(seeds):
+            if (
+                isinstance(seed_value, bool)
+                or not isinstance(seed_value, int)
+                or not 0 <= seed_value <= 0xFFFFFFFFFFFFFFFF
+            ):
+                raise ValueError(
+                    f"seed at index {index} must be a non-negative 64-bit integer"
+                )
+        assert self.config.app_dir is not None
         plan = self._plan(
             port=port, pag=pag, positive_prompt=positive_prompt,
             negative_prompt=negative_prompt, ipadapter_weight=ipadapter_weight, user_idea=user_idea,
@@ -777,6 +966,7 @@ class EmiliaRenderEngine:
             isolate_stages=isolate_stages, candidates=candidates,
             flags=RuntimeFlags(bool(fp16_upscaler), bool(fp16_vae), bool(fast_tiled_vae)),
         )
+        self._preflight(plan, seed=seeds[0], output_prefix="__preflight")
         temp_dir = self.config.temp_dir or self.config.app_dir / "temp"
         invocation_id = uuid.uuid4().hex
         run_dir = temp_dir.resolve() / f"default_{invocation_id[:12]}"
@@ -785,8 +975,8 @@ class EmiliaRenderEngine:
         output_root = f"{output_root}/{invocation_id}"
         items = [
             _RenderItem(
-                requested_seed=int(seed),
-                seed=int(seed),
+                requested_seed=seed,
+                seed=seed,
                 output_prefix=f"{output_root}/item_{index + 1:04d}",
             )
             for index, seed in enumerate(seeds)
@@ -841,7 +1031,7 @@ class EmiliaRenderEngine:
                         await self._finish_wave(plan, items, run_dir)
             except Exception as exc:
                 for item in items:
-                    if item.generated is not None and item.receipt is None:
+                    if item.generated is not None and item.receipt is None and item.rejection is None:
                         item.error = item.error or str(exc)
                         item.error_stage = item.error_stage or "pipeline"
                 raise
@@ -927,16 +1117,18 @@ class EmiliaRenderEngine:
         if hand_steps is not None:
             finish_options.setdefault("hand_steps", hand_steps)
         framing = str(native_options.get("framing", "full_body"))
+        effective_positive_prompt = self.config.positive_prompt if positive_prompt is None else positive_prompt
+        effective_negative_prompt = self.config.negative_prompt if negative_prompt is None else negative_prompt
         return _RenderPlan(
             port=port, pag=pag,
-            positive_prompt=positive_prompt, negative_prompt=negative_prompt,
+            positive_prompt=effective_positive_prompt, negative_prompt=effective_negative_prompt,
             ipadapter_weight=0.0 if ipadapter_weight is None else ipadapter_weight,
             user_idea=user_idea, strict_seed_lock=strict_seed_lock, auto_eye_repair=auto_eye_repair,
             max_seed_retries=max_seed_retries, native_options=native_options, finish_options=finish_options,
             native_steps=native_steps, face_steps=face_steps, hand_steps=hand_steps, flags=flags,
             framing=framing,
             require_pose=bool(
-                not strict_seed_lock and framing == "full_body" and requests_upright_pose(positive_prompt)
+                not strict_seed_lock and framing == "full_body" and requests_upright_pose(effective_positive_prompt)
             ),
             guidance_interval=None if guidance_interval is None else float(guidance_interval),
             isolate_stages=bool(isolate_stages),

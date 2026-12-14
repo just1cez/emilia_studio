@@ -151,7 +151,33 @@ def _fixture_image(path: Path, size: tuple[int, int], kind: str) -> None:
 @pytest.fixture
 def pipeline(tmp_path, monkeypatch):
     """Real engine, builder, inspector and ledger; only the ComfyUI processes are replaced."""
-    config = replace(load_config(), app_dir=tmp_path / "app", output_dir=tmp_path / "output", temp_dir=tmp_path / "temp")
+    config = replace(
+        load_config(),
+        app_dir=tmp_path / "app",
+        output_dir=tmp_path / "output",
+        temp_dir=tmp_path / "temp",
+        positive_prompt="1girl, emilia, sitting on a garden bench",
+    )
+    config.app_dir.mkdir()
+    (config.app_dir / "main.py").write_text("# fake ComfyUI entrypoint\n", encoding="utf-8")
+    reference = config.app_dir / "input" / "official_face_center_clean.png"
+    reference.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (32, 32), (128, 128, 128)).save(reference)
+    for node in ("comfyui-ipadapter-plus", "comfyui-impact-pack", "comfyui-impact-subpack", "emilia_runtime_patches"):
+        (config.app_dir / "custom_nodes" / node).mkdir(parents=True)
+    for relative in (
+        "models/checkpoints/waiIllustriousSDXL_v170.safetensors",
+        "models/vae/sdxl-vae-fp16-fix.safetensors",
+        "models/upscale_models/2xNomosUni_esrgan_multijpg.safetensors",
+        "models/ultralytics/segm/Anzhc Face seg 640 v2 y8n.pt",
+        "models/ultralytics/bbox/hand_yolov8n.pt",
+        "models/sams/sam_vit_b_01ec64.pth",
+        "models/clip_vision/CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors",
+        "models/ipadapter/ip-adapter-plus-face_sdxl_vit-h.safetensors",
+    ):
+        path = config.app_dir / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test model")
     config.output_dir.mkdir()
     ledger = ExperimentLedger(tmp_path / "ledger.sqlite3", config)
     engine = EmiliaRenderEngine(config=config, inspector=QualityInspector(use_yolo=False), ledger=ledger)
@@ -220,6 +246,27 @@ def pipeline(tmp_path, monkeypatch):
 
 def _output_ref(path: str) -> str:
     return f"{Path(path).name} [output]"
+
+
+def test_preflight_rejects_missing_runtime_before_stage_launch(tmp_path, monkeypatch):
+    config = replace(
+        load_config(),
+        app_dir=tmp_path / "missing-app",
+        output_dir=tmp_path / "output",
+        temp_dir=tmp_path / "temp",
+    )
+    engine = EmiliaRenderEngine(
+        config=config,
+        inspector=QualityInspector(use_yolo=False),
+        ledger=ExperimentLedger(tmp_path / "ledger.sqlite3", config),
+    )
+
+    def stage_must_not_start(*_args, **_kwargs):
+        raise AssertionError("stage launch must not run after preflight failure")
+
+    monkeypatch.setattr(engine, "_stage_server", stage_must_not_start)
+    with pytest.raises(RuntimeError, match=r"preflight: ComfyUI app/main.py is missing"):
+        asyncio.run(engine.render_batch_pipeline(seeds=[1], strict_seed_lock=False))
 
 
 def test_rejected_seed_exhaustion_never_finishes_and_saves_receipt(pipeline):
@@ -328,8 +375,12 @@ def test_settled_seeds_keep_receipts_when_a_later_seed_crashes(pipeline):
         (json.loads(path.read_text(encoding="utf-8")) for path in engine.config.output_dir.glob("*.run.json")),
         key=lambda receipt: receipt["requested_seed"],
     )
-    assert [(r["requested_seed"], r["status"]) for r in receipts] == [(1, "quality_rejected"), (2, "completed")]
-    assert engine.ledger.get_summary_stats()["total_runs"] == 2
+    assert [(r["requested_seed"], r["status"]) for r in receipts] == [
+        (1, "quality_rejected"),
+        (2, "completed"),
+        (3, "failed"),
+    ]
+    assert engine.ledger.get_summary_stats()["total_runs"] == 3
 
 
 def test_duplicate_seeds_receive_distinct_output_namespaces(pipeline):
