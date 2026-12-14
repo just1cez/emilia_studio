@@ -1,7 +1,6 @@
 """Graph deadlines exercised through a real local HTTP/WebSocket server."""
 import asyncio
 from dataclasses import replace
-from pathlib import Path
 
 import aiohttp
 from aiohttp import web

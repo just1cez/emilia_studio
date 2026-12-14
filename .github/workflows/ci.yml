@@ -4,6 +4,9 @@ on:
   push:
     branches: ["main", "master"]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 0"
 
 jobs:
   unit-tests:
@@ -12,6 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-24.04]
+        python: ["3.12", "3.13"]
     runs-on: ${{ matrix.os }}
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -19,19 +23,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Python 3.12
+      - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Install CPU test dependencies
         # CPU torch and OpenCV enable the runtime-plugin and garment-geometry tests,
         # which skip themselves without them.
         run: |
           python -m pip install --upgrade pip
-          pip install pytest
+          pip install -e ".[dev]"
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install opencv-python-headless
-          pip install -e .
 
       - name: Verify Emilia Studio package imports, workflow audit, and CLI
         run: |
@@ -40,4 +43,43 @@ jobs:
 
       - name: Run Emilia Studio standalone unit tests
         run: |
-          python -m pytest tests/
+          python -m pytest -p no:anyio tests/
+
+  static:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install static-check dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run Ruff
+        run: |
+          python -m ruff check emilia_studio tests patches/emilia_runtime_patches
+
+  runtime-tests:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Bootstrap patched runtime
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-inference.txt
+          python -m emilia_studio.cli config init --root-dir . --app-dir ./app --python python
+          python -m emilia_studio.cli setup --bootstrap --sync
+      - name: Run ComfyUI runtime tests
+        run: |
+          python -m pytest -p no:anyio app/tests-unit/comfy_test/

@@ -17,6 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 build = ["build==1.3.0", "pyinstaller==6.16.0"]
 inspection = ["ultralytics>=8.3,<9"]
+dev = ["pytest==9.0.3", "ruff==0.15.1"]
 
 [project.scripts]
 emilia-studio = "emilia_studio.cli:main"
@@ -27,6 +28,15 @@ include = ["emilia_studio*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "emilia_studio._version.__version__"}
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = ["app"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+per-file-ignores = {"tests/**/*.py" = ["E402"]}
 
 # build_support copies the canonical top-level resources only into build/lib.
 # No generated resource duplicates are maintained in the source package.

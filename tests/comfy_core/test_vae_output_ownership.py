@@ -95,7 +95,10 @@ def test_tiled_decode_preserves_three_pass_values_and_input(monkeypatch, shape):
     vae.first_stage_model = SimpleNamespace(decode=lambda x: x * 0.75)
     source = torch.linspace(-1, 1, steps=math.prod(shape)).reshape(shape)
     original = source.clone()
-    decode = lambda x: x * 0.75
+
+    def decode(x):
+        return x * 0.75
+
     a = sd.comfy.utils.tiled_scale(source, decode, 4, 16, 2, upscale_amount=1)
     b = sd.comfy.utils.tiled_scale(source, decode, 16, 4, 2, upscale_amount=1)
     c = sd.comfy.utils.tiled_scale(source, decode, 8, 8, 2, upscale_amount=1)

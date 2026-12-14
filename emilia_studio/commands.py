@@ -17,9 +17,6 @@ from PIL import Image
 
 from .config import (
     BUILTIN_SCENE_PRESETS,
-    EMILIA_ANGLE_SPECS,
-    EMILIA_COMPANION_TAGS,
-    EMILIA_MAGIC_TAGS,
     EMILIA_OUTFIT_MODES,
     get_user_config_path,
 )
