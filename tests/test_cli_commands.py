@@ -262,8 +262,11 @@ def test_guidance_interval_and_default_runtime_flags_reach_engine_and_server(mon
 
     monkeypatch.setattr('emilia_studio.engine.subprocess.Popen', fake_popen)
     monkeypatch.setattr('emilia_studio.engine._assert_port_available', lambda host, port: None)
-    (tmp_path / 'app').mkdir()
-    engine = EmiliaRenderEngine(config=StudioConfig(root_dir=tmp_path, app_dir=tmp_path / 'app', conda_python=Path(sys.executable)))
+    app_dir = tmp_path / 'app'
+    app_dir.mkdir()
+    for node in ('comfyui-ipadapter-plus', 'emilia_runtime_patches'):
+        (app_dir / 'custom_nodes' / node).mkdir(parents=True)
+    engine = EmiliaRenderEngine(config=StudioConfig(root_dir=tmp_path, app_dir=app_dir, conda_python=Path(sys.executable)))
     for flags in (RuntimeFlags(), RuntimeFlags(fp16_upscaler=False, fp16_vae=False, fast_tiled_vae=False)):
         with pytest.raises(RuntimeError, match='stop'):
             asyncio.run(engine._stage_server('native', tmp_path, 8199, flags).__aenter__())

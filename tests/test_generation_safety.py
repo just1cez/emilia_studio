@@ -159,10 +159,32 @@ def pipeline(tmp_path, monkeypatch):
     servers = []
     sequence = []
 
+    class FreeResponse:
+        status = 204
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def read(self):
+            return b""
+
+    class FreeSession:
+        def post(self, *_args, **_kwargs):
+            return FreeResponse()
+
     @asynccontextmanager
     async def stage_server(stage, run_dir, port, flags):
         servers.append(stage)
-        yield StageServer(session=None, base_url="", home=run_dir / stage, temp_dir=run_dir / stage / "temp", process=None)
+        yield StageServer(
+            session=FreeSession(),
+            base_url="http://test",
+            home=run_dir / stage,
+            temp_dir=run_dir / stage / "temp",
+            process=None,
+        )
 
     async def execute(server, *, graph, stage, log_dir=None, on_first_progress=None):
         kind = sequence.pop(0)
@@ -453,6 +475,65 @@ def test_isolate_stages_ipadapter_and_commit_guard_force_two_processes(pipeline,
     assert servers == ["unified", "finish"]
 
 
+def test_unknown_windows_headroom_forces_isolated_finish(pipeline, monkeypatch):
+    import emilia_studio.engine as engine_mod
+
+    engine, sequence, _, servers = pipeline
+    sequence.extend(["accept", "accept"])
+    monkeypatch.setattr(engine_mod.sys, "platform", "win32")
+    monkeypatch.setattr(engine_mod, "_commit_headroom_gib", lambda: None)
+
+    receipt = asyncio.run(engine.render_pipeline(seed=13))
+
+    assert servers == ["unified", "finish"]
+    assert receipt["isolation_reason"] == "Windows commit headroom is unavailable"
+
+
+def test_free_failure_forces_isolated_finish(pipeline, monkeypatch):
+    engine, sequence, _, servers = pipeline
+    sequence.extend(["accept", "accept"])
+
+    async def failed_free(_server):
+        return False, "HTTP 503"
+
+    monkeypatch.setattr(engine, "_free_server_memory", failed_free)
+    receipt = asyncio.run(engine.render_pipeline(seed=14))
+
+    assert servers == ["unified", "finish"]
+    assert receipt["isolation_reason"] == "ComfyUI /free failed: HTTP 503"
+
+
+@pytest.mark.parametrize("status", [204, 503])
+def test_free_server_memory_requires_success_status(pipeline, status):
+    engine, _, _, _ = pipeline
+
+    class Response:
+        def __init__(self, response_status):
+            self.status = response_status
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def read(self):
+            return b""
+
+    class Session:
+        def post(self, *_args, **_kwargs):
+            return Response(status)
+
+    result = asyncio.run(engine._free_server_memory(
+        StageServer(Session(), "http://127.0.0.1:8199", Path("."), Path("."), None)
+    ))
+
+    if status == 204:
+        assert result == (True, "HTTP 204")
+    else:
+        assert result == (False, "HTTP 503")
+
+
 def test_pass1_best_of_n_candidate_selection_promotes_winner(pipeline):
     engine, sequence, calls, servers = pipeline
     # 3 Pass 1 candidates: cand 1 rejected, cand 2 accepted, cand 3 needs eye repair -> winner is seed 223
@@ -611,8 +692,11 @@ def test_stage_server_clears_inherited_fast_env_vars_and_pose_gate_respects_seat
 
     monkeypatch.setattr("emilia_studio.engine.subprocess.Popen", fake_popen)
     monkeypatch.setattr("emilia_studio.engine._assert_port_available", lambda host, port: None)
-    cfg = StudioConfig(root_dir=tmp_path, app_dir=tmp_path / "app", conda_python=Path(sys.executable))
-    (tmp_path / "app").mkdir()
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    for node in ("comfyui-ipadapter-plus", "emilia_runtime_patches"):
+        (app_dir / "custom_nodes" / node).mkdir(parents=True)
+    cfg = StudioConfig(root_dir=tmp_path, app_dir=app_dir, conda_python=Path(sys.executable))
     engine = EmiliaRenderEngine(config=cfg)
     with pytest.raises(RuntimeError, match="stop-after-env-capture"):
         asyncio.run(engine._stage_server("native", tmp_path, 8199, RuntimeFlags(fp16_upscaler=False, fp16_vae=False, fast_tiled_vae=False)).__aenter__())

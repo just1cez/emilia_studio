@@ -5,6 +5,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -361,6 +362,26 @@ def test_fast_port_bind_check_and_stage_whitelist(tmp_path: Path) -> None:
     eng = EmiliaRenderEngine(config=cfg, inspector=QualityInspector(use_yolo=False), ledger=ExperimentLedger(tmp_path / "l.db", cfg))
     assert eng._stage_custom_node_whitelist("native") == ["comfyui-ipadapter-plus", "emilia_runtime_patches"]
     assert eng._stage_custom_node_whitelist("finish") == ["comfyui-impact-pack", "comfyui-impact-subpack", "emilia_runtime_patches"]
+
+
+def test_missing_stage_custom_nodes_fail_before_launch(tmp_path: Path) -> None:
+    from emilia_studio.engine import EmiliaRenderEngine
+
+    app_dir = tmp_path / "app"
+    cfg = StudioConfig(
+        root_dir=ROOT,
+        app_dir=app_dir,
+        output_dir=app_dir / "output",
+        temp_dir=app_dir / "temp",
+    )
+    eng = EmiliaRenderEngine(
+        config=cfg,
+        inspector=QualityInspector(use_yolo=False),
+        ledger=ExperimentLedger(tmp_path / "missing-nodes.sqlite3", cfg),
+    )
+
+    with pytest.raises(RuntimeError, match="required custom nodes missing"):
+        eng._stage_custom_node_whitelist("native")
 
 
 def test_inspector_histogram_stats_and_roi_corner_equivalence(tmp_path: Path) -> None:

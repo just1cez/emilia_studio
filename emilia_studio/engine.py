@@ -25,6 +25,7 @@ import aiohttp
 from .config import StudioConfig, load_config, requests_upright_pose
 from .inspector import InspectionReport, QualityInspector
 from .ledger import ExperimentLedger
+from .runtime_info import collect_runtime_fingerprint
 from .workflows import (
     DEFAULT_FACE_DETECTOR,
     DEFAULT_UPSCALER,
@@ -77,6 +78,23 @@ def _commit_headroom_gib() -> float | None:
         return float((pi.CommitLimit - pi.CommitTotal) * pi.PageSize) / (1024 ** 3)
     except Exception:
         return None
+
+
+def _unified_isolation_reason(
+    *, free_ok: bool, free_reason: str, headroom_gib: float | None
+) -> str | None:
+    """Return the reason to close Stage 1 before launching an isolated Stage 2."""
+    if not free_ok:
+        return f"ComfyUI /free failed: {free_reason}"
+    if sys.platform == "win32":
+        if headroom_gib is None:
+            return "Windows commit headroom is unavailable"
+        if headroom_gib < _MIN_UNIFIED_COMMIT_HEADROOM_GIB:
+            return (
+                f"Windows commit headroom {headroom_gib:.2f} GiB is below "
+                f"{_MIN_UNIFIED_COMMIT_HEADROOM_GIB:.1f} GiB"
+            )
+    return None
 
 
 def _candidate_score(report: InspectionReport, *, framing: str) -> tuple[Any, ...]:
@@ -278,6 +296,7 @@ class _RenderItem:
     rejection: str | None = None
     receipt: dict[str, Any] | None = None
     shared_server: bool = False
+    isolation_reason: str | None = None
 
     @property
     def settled(self) -> bool:
@@ -321,6 +340,16 @@ class EmiliaRenderEngine:
             app_dir=self.config.app_dir, python_executable=self.config.conda_python
         )
         self.ledger = ledger or ExperimentLedger(config=self.config)
+        self._fingerprint_cache: dict[str, Any] | None = None
+
+    def _runtime_fingerprint(self) -> dict[str, Any]:
+        if self._fingerprint_cache is None:
+            self._fingerprint_cache = collect_runtime_fingerprint(
+                inference_python=self._python_executable(),
+                app_dir=self.config.app_dir,
+                manifest_path=self.config.manifest_path,
+            )
+        return self._fingerprint_cache
 
     @property
     def _output_dir(self) -> Path:
@@ -347,11 +376,9 @@ class EmiliaRenderEngine:
         desired = _STAGE_CUSTOM_NODES[stage]
         missing = [name for name in desired if not (cn_root / name).exists()]
         if missing:
-            print(
-                f"{stage}: {', '.join(missing)} not found in {cn_root}; loading every custom node instead of the stage whitelist.",
-                file=sys.stderr, flush=True,
+            raise RuntimeError(
+                f"{stage}: required custom nodes missing from {cn_root}: {', '.join(missing)}"
             )
-            return []
         return list(desired)
 
     def _prewarm_stage2_files_in_ram(self, flags: RuntimeFlags) -> None:
@@ -757,22 +784,36 @@ class EmiliaRenderEngine:
                                 if plan.gated and item.needs_eye_repair:
                                     item.rejection = "Eye repair is required but automatic eye repair is disabled."
                         if any(item.rejection is None for item in items):
-                            await self._free_server_memory(server)
+                            free_ok, free_reason = await self._free_server_memory(server)
                             headroom = _commit_headroom_gib()
-                            if headroom is not None and headroom < _MIN_UNIFIED_COMMIT_HEADROOM_GIB:
+                            isolation_reason = _unified_isolation_reason(
+                                free_ok=free_ok,
+                                free_reason=free_reason,
+                                headroom_gib=headroom,
+                            )
+                            if isolation_reason is not None:
                                 print(
-                                    f"commit-guard: headroom {headroom:.2f} GiB < {_MIN_UNIFIED_COMMIT_HEADROOM_GIB:.1f} GiB; "
+                                    f"commit-guard: {isolation_reason}; "
                                     "closing Stage 1 and launching isolated Stage 2.",
                                     file=sys.stderr, flush=True,
                                 )
+                                for item in items:
+                                    item.isolation_reason = isolation_reason
                                 needs_isolated_finish = True
                             else:
                                 for item in items:
                                     item.shared_server = True
+                                    item.isolation_reason = "Stage 1 and Stage 2 shared after successful /free and commit audit"
                                 await self._finish_wave(plan, items, run_dir, server=server)
                     if needs_isolated_finish:
                         await self._finish_wave(plan, items, run_dir)
                 else:
+                    for item in items:
+                        item.isolation_reason = (
+                            "Stage isolation was requested."
+                            if plan.isolate_stages
+                            else "IPAdapter conditioning requires separate Stage 1 and Stage 2 processes."
+                        )
                     await self._native_wave(plan, items, run_dir)
                     if not plan.auto_eye_repair:
                         for item in items:
@@ -793,10 +834,10 @@ class EmiliaRenderEngine:
                     raise persist_error
         return [item.receipt for item in items if item.receipt is not None]
 
-    async def _free_server_memory(self, server: StageServer) -> None:
-        """Ask ComfyUI to drop Stage 1 execution-cache tensors before Stage 2 while keeping models mapped."""
+    async def _free_server_memory(self, server: StageServer) -> tuple[bool, str]:
+        """Ask ComfyUI to drop Stage 1 execution-cache tensors before Stage 2."""
         if server.session is None:
-            return
+            return False, "HTTP session unavailable"
         try:
             async with server.session.post(
                 f"{server.base_url}/free",
@@ -804,8 +845,11 @@ class EmiliaRenderEngine:
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 await resp.read()
-        except Exception:
-            pass
+                if not 200 <= resp.status < 300:
+                    return False, f"HTTP {resp.status}"
+                return True, f"HTTP {resp.status}"
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
+            return False, f"{type(exc).__name__}: {exc}"
 
     def _plan(
         self,
@@ -1182,12 +1226,30 @@ class EmiliaRenderEngine:
             "profile": "default",
             "status": "quality_rejected" if item.rejection else "completed",
             "rejection_reason": item.rejection,
+            "environment_fingerprint": self._runtime_fingerprint(),
+            "quality_gate": {
+                "gated": plan.gated,
+                "strict_seed_lock": plan.strict_seed_lock,
+                "auto_eye_repair": plan.auto_eye_repair,
+                "framing": plan.framing,
+                "require_pose": plan.require_pose,
+                "native_action": native_report.recommended_action,
+                "final_action": (
+                    item.final_report.recommended_action
+                    if item.final_report is not None else None
+                ),
+            },
             "guidance": guidance,
             "python": self._python_executable(),
             "isolation": (
                 "Unified pure-checkpoint process shared across Stage 1 and Stage 2 after /free cache release and commit headroom audit."
                 if item.shared_server
                 else "Stage 1 process exited before the Stage 2 process started; no model overlap across stages."
+            ),
+            "isolation_reason": item.isolation_reason or (
+                "Quality gate rejected the native image before Stage 2."
+                if item.rejection and item.final is None
+                else "Stage isolation was requested or required by the selected workflow."
             ),
             "native": str(item.native),
             "selected_native": str(item.selected),
