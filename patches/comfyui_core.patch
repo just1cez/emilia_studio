@@ -331,10 +331,28 @@ index d1e0401b..52056f18 100644
  
      upscale = execute  # TODO: remove
 diff --git a/execution.py b/execution.py
-index 62f3d7c5..0794e689 100644
+index 62f3d7c5..8bd34a14 100644
 --- a/execution.py
 +++ b/execution.py
-@@ -765,6 +765,7 @@ class PromptExecutor:
+@@ -57,6 +57,17 @@ class ExecutionResult(Enum):
+ class DuplicateNodeError(Exception):
+     pass
+ 
++
++class MemoryReleaseRequest:
++    """Completion handle for an HTTP-requested queue memory release."""
++
++    def __init__(self, *, unload_models: bool, free_memory: bool):
++        self.unload_models = unload_models
++        self.free_memory = free_memory
++        self.done = threading.Event()
++        self.error = None
++
++
+ class IsChangedCache:
+     def __init__(self, prompt_id: str, dynprompt: DynamicPrompt, outputs_cache: BasicCache):
+         self.prompt_id = prompt_id
+@@ -765,6 +776,7 @@ class PromptExecutor:
                      node_id for node_id, result in zip(node_ids, cache_results)
                      if result is not None
                  ]
@@ -342,8 +360,26 @@ index 62f3d7c5..0794e689 100644
  
                  comfy.model_management.cleanup_models_gc()
                  self.add_message("execution_cached",
+@@ -1396,6 +1408,17 @@ class PromptQueue:
+         with self.mutex:
+             self.history.pop(id_to_delete, None)
+ 
++    def request_memory_release(self, *, unload_models, free_memory):
++        request = MemoryReleaseRequest(
++            unload_models=unload_models,
++            free_memory=free_memory,
++        )
++        with self.mutex:
++            self.flags.setdefault("memory_release", []).append(request)
++            self.server.queue_updated()
++            self.not_empty.notify()
++        return request
++
+     def set_flag(self, name, data):
+         with self.mutex:
+             self.flags[name] = data
 diff --git a/main.py b/main.py
-index 50222cc5..e09532ea 100644
+index 50222cc5..95124dd8 100644
 --- a/main.py
 +++ b/main.py
 @@ -34,7 +34,7 @@ import sys
@@ -355,7 +391,34 @@ index 50222cc5..e09532ea 100644
  
  if __name__ == "__main__":
      #NOTE: These do not do anything on core ComfyUI, they are for custom nodes.
-@@ -492,7 +492,10 @@ def cleanup_temp():
+@@ -419,6 +419,26 @@ def prompt_worker(q, server_instance):
+                 register_output_files(paths, job_id=prompt_id)
+ 
+         flags = q.get_flags()
++        for release in flags.pop("memory_release", ()):
++            try:
++                if release.unload_models:
++                    comfy.model_management.unload_all_models()
++                if release.free_memory:
++                    e.reset()
++                gc.collect()
++                comfy.model_management.soft_empty_cache()
++                last_gc_collect = time.perf_counter()
++                need_gc = False
++                hook_breaker_ac10a0.restore_functions()
++
++                if not asset_seeder.is_disabled():
++                    asset_seeder.enqueue_enrich(roots=("output",), compute_hashes=args.enable_asset_hashing)
++                asset_seeder.resume()
++            except Exception as exc:
++                release.error = exc
++            finally:
++                release.done.set()
++
+         free_memory = flags.get("free_memory", False)
+ 
+         if flags.get("unload_models", free_memory):
+@@ -492,7 +512,10 @@ def cleanup_temp():
  
  
  def setup_database():
@@ -459,3 +522,44 @@ index e2072144..73a7e257 100644
  
      import_failed = []
      for node_file in extras_files:
+diff --git a/server.py b/server.py
+index c9ffcaa0..1bd080e6 100644
+--- a/server.py
++++ b/server.py
+@@ -1192,13 +1192,29 @@ class PromptServer():
+         @routes.post("/free")
+         async def post_free(request):
+             json_data = await request.json()
+-            unload_models = json_data.get("unload_models", False)
+-            free_memory = json_data.get("free_memory", False)
+-            if unload_models:
+-                self.prompt_queue.set_flag("unload_models", unload_models)
+-            if free_memory:
+-                self.prompt_queue.set_flag("free_memory", free_memory)
+-            return web.Response(status=200)
++            free_memory = bool(json_data.get("free_memory", False))
++            unload_models = bool(
++                json_data["unload_models"] if "unload_models" in json_data else free_memory
++            )
++            if not unload_models and not free_memory:
++                return web.Response(status=200)
++
++            release = self.prompt_queue.request_memory_release(
++                unload_models=unload_models,
++                free_memory=free_memory,
++            )
++            completed = await asyncio.to_thread(release.done.wait, 30.0)
++            if not completed:
++                return web.json_response(
++                    {"error": "Timed out waiting for memory release."},
++                    status=504,
++                )
++            if release.error is not None:
++                return web.json_response(
++                    {"error": f"Memory release failed: {release.error}"},
++                    status=500,
++                )
++            return web.json_response({"released": True}, status=200)
+ 
+         @routes.post("/history")
+         async def post_history(request):

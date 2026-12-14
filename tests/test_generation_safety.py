@@ -534,6 +534,63 @@ def test_free_server_memory_requires_success_status(pipeline, status):
         assert result == (False, "HTTP 503")
 
 
+def test_free_server_memory_waits_for_delayed_ack(pipeline):
+    engine, _, _, _ = pipeline
+
+    async def exercise():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        class Response:
+            status = 200
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def read(self):
+                entered.set()
+                await release.wait()
+                return b'{"released": true}'
+
+        class Session:
+            def post(self, *_args, **_kwargs):
+                return Response()
+
+        task = asyncio.create_task(engine._free_server_memory(
+            StageServer(Session(), "http://127.0.0.1:8199", Path("."), Path("."), None)
+        ))
+        await entered.wait()
+        assert not task.done()
+        release.set()
+        return await task
+
+    assert asyncio.run(exercise()) == (True, "HTTP 200")
+
+
+def test_free_ack_timeout_forces_isolated_finish(pipeline, monkeypatch):
+    import emilia_studio.engine as engine_mod
+
+    engine, sequence, _, servers = pipeline
+    sequence.extend(["accept", "accept"])
+
+    async def timed_out_free(_server):
+        await asyncio.sleep(0)
+        return False, "acknowledgment timeout"
+
+    def unexpected_headroom_check():
+        raise AssertionError("commit headroom must follow a successful release acknowledgment")
+
+    monkeypatch.setattr(engine, "_free_server_memory", timed_out_free)
+    monkeypatch.setattr(engine_mod, "_commit_headroom_gib", unexpected_headroom_check)
+    receipt = asyncio.run(engine.render_pipeline(seed=15))
+
+    assert servers == ["unified", "finish"]
+    assert receipt["isolation_reason"] == "ComfyUI /free failed: acknowledgment timeout"
+
+
 def test_pass1_best_of_n_candidate_selection_promotes_winner(pipeline):
     engine, sequence, calls, servers = pipeline
     # 3 Pass 1 candidates: cand 1 rejected, cand 2 accepted, cand 3 needs eye repair -> winner is seed 223

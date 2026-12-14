@@ -785,7 +785,7 @@ class EmiliaRenderEngine:
                                     item.rejection = "Eye repair is required but automatic eye repair is disabled."
                         if any(item.rejection is None for item in items):
                             free_ok, free_reason = await self._free_server_memory(server)
-                            headroom = _commit_headroom_gib()
+                            headroom = _commit_headroom_gib() if free_ok else None
                             isolation_reason = _unified_isolation_reason(
                                 free_ok=free_ok,
                                 free_reason=free_reason,
