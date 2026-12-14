@@ -259,8 +259,14 @@ def test_strict_seed_lock_preserves_stage_sequence_and_seed(pipeline, kind):
     assert not receipt["quality_inspection"]["native"]["passed"]
     assert receipt["quality_inspection"]["native"]["effective_action"] == "accept"
     assert receipt["quality_inspection"]["eye_repair"] is None
-    assert calls[0][1] == engine.builder.build_native(seed=123, ipadapter_weight=0.0)
-    assert calls[1][1] == engine.builder.build_finish(image_path=_output_ref(receipt["native"]), seed=123)
+    assert calls[0][1] == engine.builder.build_native(
+        seed=123, ipadapter_weight=0.0,
+        filename_prefix=calls[0][1][NATIVE_OUTPUT_NODE]["inputs"]["filename_prefix"],
+    )
+    finish_prefix = calls[1][1][FINAL_OUTPUT_NODE]["inputs"]["filename_prefix"].removesuffix("/finished")
+    assert calls[1][1] == engine.builder.build_finish(
+        image_path=_output_ref(receipt["native"]), seed=123, filename_prefix=finish_prefix,
+    )
 
 
 @pytest.mark.parametrize("repaired_kind", ["reject", "repair", "accept"])
@@ -326,6 +332,85 @@ def test_settled_seeds_keep_receipts_when_a_later_seed_crashes(pipeline):
     assert engine.ledger.get_summary_stats()["total_runs"] == 2
 
 
+def test_duplicate_seeds_receive_distinct_output_namespaces(pipeline):
+    engine, sequence, calls, _ = pipeline
+    sequence.extend(["accept"] * 4)
+    receipts = asyncio.run(engine.render_batch_pipeline(seeds=[77, 77]))
+    assert len({receipt["receipt_path"] for receipt in receipts}) == 2
+    native_prefixes = [graph[NATIVE_OUTPUT_NODE]["inputs"]["filename_prefix"] for _, graph in calls[:2]]
+    final_prefixes = [graph[FINAL_OUTPUT_NODE]["inputs"]["filename_prefix"] for _, graph in calls[2:]]
+    assert len(set(native_prefixes)) == len(native_prefixes) == 2
+    assert len(set(final_prefixes)) == len(final_prefixes) == 2
+    assert all(prefix.startswith("emilia/runs/") for prefix in native_prefixes)
+
+
+def test_inspection_failure_after_graph_writes_failure_receipt(pipeline, monkeypatch):
+    engine, sequence, _, _ = pipeline
+    sequence.append("accept")
+
+    async def fail_inspection(*_args, **_kwargs):
+        raise RuntimeError("inspection exploded")
+
+    monkeypatch.setattr(
+        engine, "_inspect",
+        lambda *_args, **_kwargs: asyncio.create_task(fail_inspection()),
+    )
+    with pytest.raises(RuntimeError, match="inspection exploded"):
+        asyncio.run(engine.render_pipeline(seed=77))
+    receipts = list(engine.config.output_dir.glob("*.run.json"))
+    assert len(receipts) == 1
+    receipt = json.loads(receipts[0].read_text(encoding="utf-8"))
+    assert receipt["status"] == "failed"
+    assert receipt["terminal_status"] == "failed"
+    assert receipt["error_stage"] == "native_inspection"
+    assert receipt["generated"]
+
+
+def test_previous_inspection_failure_preserves_current_graph_receipt(pipeline, monkeypatch):
+    engine, sequence, _, _ = pipeline
+    sequence.extend(["accept", "accept"])
+
+    async def fail_inspection(*_args, **_kwargs):
+        raise RuntimeError("inspection exploded")
+
+    monkeypatch.setattr(
+        engine, "_inspect",
+        lambda *_args, **_kwargs: asyncio.create_task(fail_inspection()),
+    )
+    with pytest.raises(RuntimeError, match="inspection exploded"):
+        asyncio.run(engine.render_batch_pipeline(seeds=[77, 88]))
+    receipts = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in engine.config.output_dir.glob("*.run.json")
+    ]
+    assert {receipt["requested_seed"] for receipt in receipts} == {77, 88}
+    assert all(receipt["status"] == "failed" and receipt["generated"] for receipt in receipts)
+
+
+def test_receipt_publication_is_atomic(pipeline, monkeypatch):
+    engine, sequence, _, _ = pipeline
+    sequence.append("reject")
+    replacements = []
+    import emilia_studio.engine as engine_mod
+
+    original_replace = engine_mod.os.replace
+    monkeypatch.setattr(engine_mod.os, "replace", lambda source, target: (replacements.append((source, target)), original_replace(source, target))[1])
+    with pytest.raises(QualityGateRejected):
+        asyncio.run(engine.render_pipeline(strict_seed_lock=False))
+    assert replacements
+    assert not list(engine.config.output_dir.glob(".*.tmp"))
+
+
+def test_quality_rejected_final_is_generated_but_not_finished(pipeline, capsys):
+    engine, sequence, _, _ = pipeline
+    sequence.extend(["accept", "reject"])
+    with pytest.raises(QualityGateRejected):
+        asyncio.run(engine.render_pipeline(strict_seed_lock=False))
+    output = capsys.readouterr().err
+    assert "GENERATED:" in output
+    assert "FINISHED:" not in output
+
+
 @pytest.mark.parametrize("boxes", [[], [(20, 20, 80, 80), (100, 20, 160, 80)], [(0, 20, 60, 80)], [(70, 160, 130, 220)]])
 def test_garment_diagnostics_unavailable_without_unclipped_single_face(boxes):
     report = QualityInspector(use_yolo=False).analyze_garment_color(Image.new("RGB", (200, 240), "white"), boxes)
@@ -373,8 +458,16 @@ def test_stage_options_reach_real_builders_and_receipt(pipeline):
     receipt = asyncio.run(engine.render_pipeline(
         seed=123, native_options=native_options, finish_options=finish_options,
     ))
-    assert calls[0][1] == engine.builder.build_native(seed=123, ipadapter_weight=0.0, **native_options)
-    assert calls[1][1] == engine.builder.build_finish(image_path=_output_ref(receipt["native"]), seed=123, **finish_options)
+    assert calls[0][1] == engine.builder.build_native(
+        seed=123, ipadapter_weight=0.0,
+        filename_prefix=calls[0][1][NATIVE_OUTPUT_NODE]["inputs"]["filename_prefix"],
+        **native_options,
+    )
+    finish_prefix = calls[1][1][FINAL_OUTPUT_NODE]["inputs"]["filename_prefix"].removesuffix("/finished")
+    assert calls[1][1] == engine.builder.build_finish(
+        image_path=_output_ref(receipt["native"]), seed=123,
+        filename_prefix=finish_prefix, **finish_options,
+    )
     assert receipt["selected_settings"]["native_options"] == native_options
     assert receipt["selected_settings"]["finish_options"] == finish_options
 

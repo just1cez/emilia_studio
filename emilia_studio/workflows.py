@@ -600,6 +600,7 @@ class EmiliaWorkflowBuilder:
         lora_name: str | None = None,
         lora_strength: float | None = None,
         vae_name: str | None = DEFAULT_VAE,
+        filename_prefix: str | None = None,
         denoise: float = 0.42,
         steps: int = 16,
         guide_size: int = 640,
@@ -664,6 +665,7 @@ class EmiliaWorkflowBuilder:
             model_ref = ["10", 0]
             clip_ref = ["10", 1]
 
+        out_prefix = filename_prefix or "emilia/default/eye_repair_native"
         graph.update(
             {
                 "17": {
@@ -725,7 +727,7 @@ class EmiliaWorkflowBuilder:
                 },
                 "22": {
                     "class_type": "SaveImage",
-                    "inputs": {"images": ["21", 0], "filename_prefix": "emilia/default/eye_repair_native"},
+                    "inputs": {"images": ["21", 0], "filename_prefix": out_prefix},
                     "_meta": {"title": "Save eye-repaired 1152x1728 native"},
                 },
             }
@@ -756,6 +758,7 @@ class EmiliaWorkflowBuilder:
         upscale_factor: float = 2.0,
         checkpoint_name: str = DEFAULT_CHECKPOINT,
         vae_name: str | None = DEFAULT_VAE,
+        filename_prefix: str | None = None,
         garment_region: str | None = None,
         garment_denoise: float = 0.18,
         garment_steps: int = 20,
@@ -792,8 +795,13 @@ class EmiliaWorkflowBuilder:
 
         resolved_lora = lora_name or self.config.lora_name
         vae_ref: list[Any] = ["90", 0] if vae_name is not None else ["4", 2]
-        refined_prefix = "emilia/default/02_pag_refined" if pag else "emilia/default/02_refined"
-        finished_prefix = "emilia/default/03_pag_finished_2x" if pag else "emilia/default/03_finished_2x"
+        if filename_prefix:
+            prefix = filename_prefix.rstrip("/")
+            refined_prefix = f"{prefix}/refined"
+            finished_prefix = f"{prefix}/finished"
+        else:
+            refined_prefix = "emilia/default/02_pag_refined" if pag else "emilia/default/02_refined"
+            finished_prefix = "emilia/default/03_pag_finished_2x" if pag else "emilia/default/03_finished_2x"
         native_scale = _upscaler_native_scale(upscaler_name)
         scale_by = round(float(upscale_factor) / native_scale, 4)
 

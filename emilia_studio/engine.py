@@ -9,6 +9,7 @@ import json
 import math
 import os
 import shutil
+import datetime as _datetime
 import socket
 import subprocess
 import sys
@@ -97,11 +98,13 @@ def _unified_isolation_reason(
     return None
 
 
-def _candidate_score(report: InspectionReport, *, framing: str) -> tuple[Any, ...]:
-    """Deterministic quality ranking tuple for Pass 1 Best-of-N candidate selection (higher is better)."""
+def _candidate_score(
+    report: InspectionReport, *, framing: str, require_pose: bool = False
+) -> tuple[Any, ...]:
+    """Deterministic quality ranking tuple for Pass 1 candidate selection."""
     action_rank = {"accept": 2, "repair_eyes": 1, "reject_seed": 0}.get(report.recommended_action, 0)
     face_ok = 1 if (report.face_count == 1 and not report.multiple_subjects) else 0
-    pose_ok = 1 if report.pose_analysis.get("full_body_complete", True) else 0
+    pose_ok = 1 if (not require_pose or report.pose_analysis.get("full_body_complete", True)) else 0
     eyes_ok = 1 if report.eye_color_verified else 0
     watermark_ok = 0 if report.corner_artifact_analysis.get("suspected_corner_watermark") else 1
     hands_ok = min(int(report.hand_count), 2) if framing != "portrait" else 0
@@ -281,6 +284,10 @@ class _RenderItem:
 
     requested_seed: int
     seed: int
+    output_prefix: str = ""
+    generated: Path | None = None
+    error_stage: str | None = None
+    error: str | None = None
     candidates_evaluated: list[dict[str, Any]] = field(default_factory=list)
     attempts: list[dict[str, Any]] = field(default_factory=list)
     native_graph: dict[str, Any] = field(default_factory=dict)
@@ -300,8 +307,8 @@ class _RenderItem:
 
     @property
     def settled(self) -> bool:
-        """Finished or rejected: the only states that get a receipt."""
-        return self.rejection is not None or self.final_report is not None
+        """Finished, rejected, or failed: the only states that get a receipt."""
+        return self.receipt is not None or self.rejection is not None or self.final_report is not None
 
     @property
     def needs_eye_repair(self) -> bool:
@@ -748,6 +755,7 @@ class EmiliaRenderEngine:
         guidance_interval: float | None = None,
         isolate_stages: bool = False,
         candidates: int = 1,
+        filename_prefix: str | None = None,
     ) -> list[dict[str, Any]]:
         """Render seeds through Stage 1 (native), CPU quality gate, and Stage 2 (finish).
 
@@ -770,9 +778,19 @@ class EmiliaRenderEngine:
             flags=RuntimeFlags(bool(fp16_upscaler), bool(fp16_vae), bool(fast_tiled_vae)),
         )
         temp_dir = self.config.temp_dir or self.config.app_dir / "temp"
-        run_dir = temp_dir.resolve() / f"default_{uuid.uuid4().hex[:12]}"
+        invocation_id = uuid.uuid4().hex
+        run_dir = temp_dir.resolve() / f"default_{invocation_id[:12]}"
         run_dir.mkdir(parents=True, exist_ok=True)
-        items = [_RenderItem(requested_seed=int(seed), seed=int(seed)) for seed in seeds]
+        output_root = (filename_prefix or "emilia/runs").rstrip("/")
+        output_root = f"{output_root}/{invocation_id}"
+        items = [
+            _RenderItem(
+                requested_seed=int(seed),
+                seed=int(seed),
+                output_prefix=f"{output_root}/item_{index + 1:04d}",
+            )
+            for index, seed in enumerate(seeds)
+        ]
         with run_lock(run_dir):
             try:
                 if plan.can_share_server:
@@ -821,10 +839,16 @@ class EmiliaRenderEngine:
                                 item.rejection = "Eye repair is required but automatic eye repair is disabled."
                     if any(item.rejection is None for item in items):
                         await self._finish_wave(plan, items, run_dir)
+            except Exception as exc:
+                for item in items:
+                    if item.generated is not None and item.receipt is None:
+                        item.error = item.error or str(exc)
+                        item.error_stage = item.error_stage or "pipeline"
+                raise
             finally:
                 persist_error: Exception | None = None
                 for item in items:
-                    if item.settled:
+                    if item.generated is not None and item.receipt is None:
                         try:
                             self._persist(plan, item, run_dir)
                         except Exception as exc:
@@ -924,10 +948,13 @@ class EmiliaRenderEngine:
             return {}
         return {} if plan.flags.fp16_vae else {"vae_name": None}
 
-    def _native_graph(self, plan: _RenderPlan, seed: int) -> dict[str, Any]:
+    def _native_graph(
+        self, plan: _RenderPlan, seed: int, filename_prefix: str | None = None
+    ) -> dict[str, Any]:
         graph = self.builder.build_native(
             seed=seed, pag=plan.pag, positive_prompt=plan.positive_prompt,
             negative_prompt=plan.negative_prompt, ipadapter_weight=plan.ipadapter_weight,
+            filename_prefix=filename_prefix,
             **plan.native_options,
             **self._vae_kwargs(plan, plan.native_options),
         )
@@ -944,6 +971,7 @@ class EmiliaRenderEngine:
         )
         return self.builder.build_eye_repair(
             image_path=image_ref, seed=repair_seed, native_graph=item.native_graph,
+            filename_prefix=f"{item.output_prefix}/eye_repair",
             lora_name=plan.finish_options.get("lora_name"),
             lora_strength=plan.finish_options.get("lora_strength"),
             **vae_override,
@@ -952,6 +980,7 @@ class EmiliaRenderEngine:
     def _finish_graph(self, plan: _RenderPlan, item: _RenderItem, image_ref: str) -> dict[str, Any]:
         return self.builder.build_finish(
             image_path=image_ref, seed=item.seed, pag=plan.pag,
+            filename_prefix=f"{item.output_prefix}/finish",
             **plan.finish_options,
             **self._vae_kwargs(plan, plan.finish_options),
         )
@@ -970,10 +999,13 @@ class EmiliaRenderEngine:
         self.inspector.warmup(run_pose=True)
         self._prewarm_stage2_files_in_ram(plan.flags)
 
-    def _pass1_candidate_graph(self, plan: _RenderPlan, seed: int) -> dict[str, Any]:
+    def _pass1_candidate_graph(
+        self, plan: _RenderPlan, seed: int, filename_prefix: str | None = None
+    ) -> dict[str, Any]:
         graph = self.builder.build_pass1_candidate(
             seed=seed, pag=plan.pag, positive_prompt=plan.positive_prompt,
             negative_prompt=plan.negative_prompt, ipadapter_weight=plan.ipadapter_weight,
+            filename_prefix=filename_prefix,
             **plan.native_options,
             **self._vae_kwargs(plan, plan.native_options),
         )
@@ -1003,8 +1035,14 @@ class EmiliaRenderEngine:
                 return
             idx, cseed, cpath, secs, task = pending_cand
             pending_cand = None
-            rep = await task
-            sc = _candidate_score(rep, framing=plan.framing)
+            item.generated = cpath
+            try:
+                rep = await task
+            except Exception as exc:
+                item.error_stage = f"{base_stage}_cand_{idx + 1}_inspection"
+                item.error = str(exc)
+                raise
+            sc = _candidate_score(rep, framing=plan.framing, require_pose=plan.require_pose)
             entry = {
                 "index": idx + 1,
                 "seed": cseed,
@@ -1022,13 +1060,17 @@ class EmiliaRenderEngine:
         try:
             for idx, cseed in enumerate(cand_seeds):
                 stage = f"{base_stage}_cand_{idx + 1}"
-                graph = self._pass1_candidate_graph(plan, cseed)
+                graph = self._pass1_candidate_graph(
+                    plan, cseed, f"{item.output_prefix}/candidate_{idx + 1}"
+                )
+                item.error_stage = f"{stage}_generation"
                 res = await self._execute_graph(
                     server, graph=graph, stage=stage, log_dir=server.home / stage,
                     on_first_progress=start_warmup if (idx == 0 and start_warmup is not None) else None,
                 )
-                await settle_cand()
                 cpath = _output_path(self._output_dir, res.outputs[PASS1_CANDIDATE_OUTPUT_NODE]["images"][0])
+                item.generated = cpath
+                await settle_cand()
                 task = asyncio.create_task(asyncio.to_thread(
                     self.inspector.inspect_image, cpath, expected_size=(base_w, base_h),
                     stage="pass1_candidate", solo_prompt=True, strict_seed_lock=False,
@@ -1074,9 +1116,17 @@ class EmiliaRenderEngine:
             if pending is None:
                 return
             (item, task), pending = pending, None
-            report = await task
+            try:
+                report = await task
+            except Exception as exc:
+                item.error_stage = "native_inspection"
+                item.error = str(exc)
+                raise
             record(item, report)
+            item.error_stage = None
             item.rejection = _native_rejection(plan, report)
+            if item.rejection:
+                item.error_stage = "native_quality_gate"
 
         server_cm = (
             contextlib.nullcontext(server)
@@ -1095,18 +1145,22 @@ class EmiliaRenderEngine:
                     while True:
                         attempt = len(item.attempts) + 1
                         stage = base if attempt == 1 else f"{base}_retry_{attempt}"
-                        graph = self._native_graph(plan, item.seed)
+                        item.error_stage = f"{stage}_generation"
+                        graph = self._native_graph(
+                            plan, item.seed, f"{item.output_prefix}/{stage}"
+                        )
                         result = await self._execute_graph(
                             active_server, graph=graph, stage=stage, log_dir=active_server.home / stage,
                             on_first_progress=start_warmup if warmup is None else None,
                         )
-                        await settle()
                         generation = result.to_dict()
                         item.native_graph, item.generation = graph, generation
                         item.native = item.selected = _output_path(
                             self._output_dir, generation["outputs"][NATIVE_OUTPUT_NODE]["images"][0]
                         )
+                        item.generated = item.native
                         item.attempts.append({"seed": item.seed, "generation": generation, "inspection": {}})
+                        await settle()
                         task = self._inspect(
                             plan, item.native, QualityInspector.NATIVE_SIZE, "native", strict=plan.strict_seed_lock
                         )
@@ -1115,6 +1169,7 @@ class EmiliaRenderEngine:
                             break
                         report = await task
                         record(item, report)
+                        item.error_stage = None
                         if (
                             report.dimensions_match
                             and report.recommended_action == "reject_seed"
@@ -1127,6 +1182,8 @@ class EmiliaRenderEngine:
                             item.seed = (item.seed + 1000) & 0xFFFFFFFFFFFFFFFF
                             continue
                         item.rejection = _native_rejection(plan, report)
+                        if item.rejection:
+                            item.error_stage = "native_quality_gate"
                         break
         finally:
             try:
@@ -1153,12 +1210,18 @@ class EmiliaRenderEngine:
             if pending is None:
                 return
             (item, task), pending = pending, None
-            report = await task
+            try:
+                report = await task
+            except Exception as exc:
+                item.error_stage = "final_inspection"
+                item.error = str(exc)
+                raise
             item.final_report = report
             if not report.dimensions_match:
                 item.rejection = "Finished output dimensions differ from the workflow contract."
             elif plan.gated and not report.passed:
                 item.rejection = "Finished image did not pass the quality gate."
+            item.error_stage = "final_quality_gate" if item.rejection else None
             self._persist(plan, item, run_dir)
 
         server_cm = (
@@ -1173,28 +1236,41 @@ class EmiliaRenderEngine:
                         continue
                     assert item.selected is not None
                     stage = f"eye_repair_{index + 1}" if numbered else "eye_repair"
+                    item.error_stage = f"{stage}_generation"
                     graph = self._eye_repair_graph(plan, item, self._load_image_ref(item.selected, active_server))
                     result = await self._execute_graph(active_server, graph=graph, stage=stage, log_dir=active_server.home / stage)
                     item.eye_repair = result.to_dict()
                     item.selected = _output_path(
                         self._output_dir, item.eye_repair["outputs"][EYE_REPAIR_OUTPUT_NODE]["images"][0]
                     )
-                    item.repaired_report = await self._inspect(
-                        plan, item.selected, QualityInspector.NATIVE_SIZE, "eye_repair", strict=False
-                    )
+                    item.generated = item.selected
+                    item.error_stage = f"{stage}_inspection"
+                    try:
+                        item.repaired_report = await self._inspect(
+                            plan, item.selected, QualityInspector.NATIVE_SIZE, "eye_repair", strict=False
+                        )
+                    except Exception as exc:
+                        item.error = str(exc)
+                        raise
                     if not item.repaired_report.passed:
                         item.rejection = "Repaired native image did not pass the quality gate."
+                        item.error_stage = "eye_repair_quality_gate"
+                    else:
+                        item.error_stage = None
                 for index, item in enumerate(items):
                     if item.rejection is not None:
                         continue
                     assert item.selected is not None
                     stage = f"finish_{index + 1}" if numbered else "finish"
+                    item.error_stage = f"{stage}_generation"
                     graph = self._finish_graph(plan, item, self._load_image_ref(item.selected, active_server))
                     result = await self._execute_graph(active_server, graph=graph, stage=stage, log_dir=active_server.home / stage)
                     item.finishing = result.to_dict()
                     item.final = _output_path(
                         self._output_dir, item.finishing["outputs"][FINAL_OUTPUT_NODE]["images"][0]
                     )
+                    item.generated = item.final
+                    item.error_stage = f"{stage}_inspection"
                     await settle()
                     pending = (item, self._inspect(
                         plan, item.final, QualityInspector.FINAL_SIZE, "final", strict=plan.strict_seed_lock
@@ -1203,11 +1279,21 @@ class EmiliaRenderEngine:
             await settle()
 
     def _persist(self, plan: _RenderPlan, item: _RenderItem, run_dir: Path) -> None:
-        """Write the receipt beside the image it describes, then index it in the ledger (once)."""
+        """Atomically publish a lifecycle receipt and index completed inspections."""
         if item.receipt is not None:
             return
         native_report = item.native_report
-        assert native_report is not None and item.native is not None and item.selected is not None
+        generated = item.generated or item.final or item.selected or item.native
+        if generated is None:
+            return
+        if item.error:
+            status, terminal_status = "failed", "failed"
+        elif item.rejection:
+            status, terminal_status = "quality_rejected", "rejected"
+        elif item.final_report is not None:
+            status, terminal_status = "completed", "accepted"
+        else:
+            status, terminal_status = "generated", "generated"
         guidance = "Multi-Scale + PAG" if plan.pag else "Multi-Scale (832->1152->2304)"
         overrides = {
             key: value
@@ -1219,13 +1305,24 @@ class EmiliaRenderEngine:
             }.items()
             if value is not None
         }
-        receipt_path = (item.final or item.selected).with_suffix(".run.json")
+        receipt_path = generated.with_suffix(".run.json")
+        actual_positive = (
+            ((item.native_graph.get("6") or {}).get("inputs") or {}).get("text")
+            if isinstance(item.native_graph, dict) else None
+        )
+        native_dict = native_report.to_dict() if native_report is not None else {}
         receipt: dict[str, Any] = {
             "seed": item.seed,
             "requested_seed": item.requested_seed,
             "profile": "default",
-            "status": "quality_rejected" if item.rejection else "completed",
+            "status": status,
+            "terminal_status": terminal_status,
+            "generation_status": terminal_status,
+            "error": item.error,
+            "error_stage": item.error_stage,
             "rejection_reason": item.rejection,
+            "timestamp": _datetime.datetime.now(_datetime.timezone.utc).isoformat(),
+            "resolved_prompt": actual_positive or plan.positive_prompt or self.config.positive_prompt,
             "environment_fingerprint": self._runtime_fingerprint(),
             "quality_gate": {
                 "gated": plan.gated,
@@ -1233,11 +1330,8 @@ class EmiliaRenderEngine:
                 "auto_eye_repair": plan.auto_eye_repair,
                 "framing": plan.framing,
                 "require_pose": plan.require_pose,
-                "native_action": native_report.recommended_action,
-                "final_action": (
-                    item.final_report.recommended_action
-                    if item.final_report is not None else None
-                ),
+                "native_action": native_report.recommended_action if native_report is not None else None,
+                "final_action": item.final_report.recommended_action if item.final_report is not None else None,
             },
             "guidance": guidance,
             "python": self._python_executable(),
@@ -1246,14 +1340,11 @@ class EmiliaRenderEngine:
                 if item.shared_server
                 else "Stage 1 process exited before the Stage 2 process started; no model overlap across stages."
             ),
-            "isolation_reason": item.isolation_reason or (
-                "Quality gate rejected the native image before Stage 2."
-                if item.rejection and item.final is None
-                else "Stage isolation was requested or required by the selected workflow."
-            ),
-            "native": str(item.native),
-            "selected_native": str(item.selected),
+            "isolation_reason": item.isolation_reason,
+            "native": str(item.native) if item.native is not None else None,
+            "selected_native": str(item.selected) if item.selected is not None else None,
             "final": str(item.final) if item.final is not None else None,
+            "generated": str(generated),
             "generation": item.generation,
             "finishing": item.finishing,
             "attempts": item.attempts,
@@ -1278,7 +1369,7 @@ class EmiliaRenderEngine:
                 **({"overrides": overrides} if overrides else {}),
             },
             "quality_inspection": {
-                "native": native_report.to_dict(),
+                "native": native_dict,
                 "final": item.final_report.to_dict() if item.final_report is not None else {},
                 "eye_repair": item.eye_repair,
                 "repaired": item.repaired_report.to_dict() if item.repaired_report is not None else {},
@@ -1286,35 +1377,45 @@ class EmiliaRenderEngine:
         }
         if plan.user_idea:
             receipt["user_idea"] = plan.user_idea
-        receipt_path.write_text(json.dumps(receipt, indent=2, ensure_ascii=False), encoding="utf-8")
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = receipt_path.with_name(f".{receipt_path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            with temporary.open("w", encoding="utf-8", newline="") as stream:
+                json.dump(receipt, stream, indent=2, ensure_ascii=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, receipt_path)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                temporary.unlink()
         item.receipt = receipt
-        native_seconds = sum(float(attempt["generation"].get("seconds", 0.0)) for attempt in item.attempts)
-        finish_seconds = float(item.finishing.get("seconds", 0.0))
-        repair_seconds = float((item.eye_repair or {}).get("seconds", 0.0))
-        actual_positive = (
-            ((item.native_graph.get("6") or {}).get("inputs") or {}).get("text")
-            if isinstance(item.native_graph, dict) else None
-        )
-        self.ledger.record_run(
-            seed=item.seed,
-            mode="default_pag" if plan.pag else "default",
-            guidance=guidance,
-            prompt_idea=plan.user_idea,
-            positive_prompt=actual_positive or plan.positive_prompt or self.config.positive_prompt,
-            native_path=str(item.native),
-            final_path=str(item.final) if item.final is not None else None,
-            native_sha256=native_report.pixel_sha256,
-            final_sha256=item.final_report.pixel_sha256 if item.final_report is not None else None,
-            native_seconds=native_seconds,
-            finish_seconds=finish_seconds,
-            total_seconds=native_seconds + finish_seconds + repair_seconds,
-            face_count=native_report.face_count,
-            hand_count=native_report.hand_count,
-            heterochromia_score=native_report.heterochromia_score,
-            eye_drift_detected=native_report.eye_drift_detected,
-            quality_action="reject_seed" if item.rejection else (item.final_report or native_report).recommended_action,
-            receipt_path=str(receipt_path.resolve()),
-        )
-        if item.final is not None:
+
+        if native_report is not None and item.native is not None:
+            native_seconds = sum(float(attempt["generation"].get("seconds", 0.0)) for attempt in item.attempts)
+            finish_seconds = float(item.finishing.get("seconds", 0.0))
+            repair_seconds = float((item.eye_repair or {}).get("seconds", 0.0))
+            self.ledger.record_run(
+                seed=item.seed,
+                mode="default_pag" if plan.pag else "default",
+                guidance=guidance,
+                prompt_idea=plan.user_idea,
+                positive_prompt=actual_positive or plan.positive_prompt or self.config.positive_prompt,
+                native_path=str(item.native),
+                final_path=str(item.final) if item.final is not None else None,
+                native_sha256=native_report.pixel_sha256,
+                final_sha256=item.final_report.pixel_sha256 if item.final_report is not None else None,
+                native_seconds=native_seconds,
+                finish_seconds=finish_seconds,
+                total_seconds=native_seconds + finish_seconds + repair_seconds,
+                face_count=native_report.face_count,
+                hand_count=native_report.hand_count,
+                heterochromia_score=native_report.heterochromia_score,
+                eye_drift_detected=native_report.eye_drift_detected,
+                quality_action="reject_seed" if item.rejection else (item.final_report or native_report).recommended_action,
+                receipt_path=str(receipt_path.resolve()),
+            )
+        if item.final is not None and status == "completed":
             print(f"FINISHED: {item.final}", file=sys.stderr, flush=True)
+        elif item.final is not None or item.native is not None:
+            print(f"GENERATED: {item.final or item.native}", file=sys.stderr, flush=True)
         print(f"RECEIPT: {receipt_path}", file=sys.stderr, flush=True)
