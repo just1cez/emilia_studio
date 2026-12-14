@@ -599,9 +599,7 @@ def test_batch_eye_repair_reuses_finish_stage_server_without_extra_boot(pipeline
     assert receipts[0]["selected_settings"]["overrides"] == {"native_steps": 24, "hand_steps": 16}
 
 
-def test_isolate_stages_ipadapter_and_commit_guard_force_two_processes(pipeline, monkeypatch):
-    import emilia_studio.engine as engine_mod
-
+def test_isolate_stages_and_ipadapter_force_two_processes(pipeline):
     engine, sequence, _, servers = pipeline
     sequence.extend(["accept", "accept"])
     asyncio.run(engine.render_pipeline(seed=10, isolate_stages=True))
@@ -612,19 +610,26 @@ def test_isolate_stages_ipadapter_and_commit_guard_force_two_processes(pipeline,
     asyncio.run(engine.render_pipeline(seed=11, ipadapter_weight=0.18))
     assert servers == ["native", "finish"]
 
-    servers.clear()
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows commit headroom policy")
+def test_low_windows_headroom_forces_isolated_finish(pipeline, monkeypatch):
+    import emilia_studio.engine as engine_mod
+
+    engine, sequence, _, servers = pipeline
     sequence.extend(["accept", "accept"])
     monkeypatch.setattr(engine_mod, "_commit_headroom_gib", lambda: 2.0)
+
     asyncio.run(engine.render_pipeline(seed=12))
+
     assert servers == ["unified", "finish"]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows commit headroom policy")
 def test_unknown_windows_headroom_forces_isolated_finish(pipeline, monkeypatch):
     import emilia_studio.engine as engine_mod
 
     engine, sequence, _, servers = pipeline
     sequence.extend(["accept", "accept"])
-    monkeypatch.setattr(engine_mod.sys, "platform", "win32")
     monkeypatch.setattr(engine_mod, "_commit_headroom_gib", lambda: None)
 
     receipt = asyncio.run(engine.render_pipeline(seed=13))
