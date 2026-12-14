@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -98,11 +99,17 @@ class _ExternalWorker:
     def request(self, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
         """Send one request and return its JSON object answer, or raise InspectionRuntimeError."""
         assert self._proc.stdin is not None
-        with self._lock:
+        deadline = time.monotonic() + max(0.0, timeout)
+        if not self._lock.acquire(timeout=max(0.0, timeout)):
+            raise self._fail(f"CPU YOLO worker was busy beyond {timeout:.0f}s.")
+        try:
             try:
                 self._proc.stdin.write(json.dumps(payload) + "\n")
                 self._proc.stdin.flush()
-                line = self._responses.get(timeout=timeout)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise queue.Empty
+                line = self._responses.get(timeout=remaining)
             except queue.Empty:
                 raise self._fail(f"CPU YOLO worker did not answer within {timeout:.0f}s.") from None
             except (OSError, ValueError) as exc:
@@ -116,6 +123,8 @@ class _ExternalWorker:
             if not isinstance(response, dict):
                 raise self._fail("CPU YOLO worker returned an invalid response.")
             return response
+        finally:
+            self._lock.release()
 
 
 _EXTERNAL_WORKERS: dict[str, _ExternalWorker] = {}
@@ -330,8 +339,8 @@ class InspectionReport:
         "reason": "Image unavailable", "brooch": {"available": False}, "garment": {"available": False},
     })
     pose_analysis: dict[str, Any] = field(default_factory=lambda: {
-        "available": False, "framing": "full_body", "full_body_complete": True,
-        "standing_pose": True, "face_height_ratio": 0.0, "max_ankle_confidence": 0.0,
+        "available": False, "status": "unmeasured", "framing": "full_body", "full_body_complete": None,
+        "standing_pose": None, "face_height_ratio": 0.0, "max_ankle_confidence": 0.0,
         "hip_y_ratio": 0.0, "ankle_y_ratio": 0.0, "leg_span_ratio": 0.0,
         "heads_tall": None, "below_hip_face_heights": None, "shin_thigh_ratios": None, "reasons": [],
     })
@@ -467,8 +476,12 @@ class QualityInspector:
             return False
         paths = self._model_paths(run_pose)
         if self._runs_locally():
-            with _YOLO_LOCK:
+            if not _YOLO_LOCK.acquire(timeout=max(0.0, self.worker_timeout_s)):
+                raise InspectionRuntimeError(f"CPU YOLO warmup was busy beyond {self.worker_timeout_s:.0f}s.")
+            try:
                 inspection_worker.warmup_models(**paths)
+            finally:
+                _YOLO_LOCK.release()
             return True
         response = self._external_worker().request({"cmd": "warmup", **paths}, self.worker_timeout_s)
         return bool(response.get("ok"))
@@ -509,13 +522,16 @@ class QualityInspector:
             sy = float(h_orig) / float(small_h)
 
         if local:
+            if not _YOLO_LOCK.acquire(timeout=max(0.0, self.worker_timeout_s)):
+                raise InspectionRuntimeError(f"CPU YOLO inspection was busy beyond {self.worker_timeout_s:.0f}s.")
             try:
-                with _YOLO_LOCK:
-                    data: Any = inspection_worker.run_detection(det_img, **request)
+                data: Any = inspection_worker.run_detection(det_img, **request)
             except InspectionRuntimeError:
                 raise
             except Exception as exc:
                 raise InspectionRuntimeError(f"CPU YOLO inspection failed: {exc}") from exc
+            finally:
+                _YOLO_LOCK.release()
         else:
             if det_img is rgb and image_path is not None and image_path.is_file():
                 request["image_path"] = str(image_path.resolve())
@@ -852,9 +868,10 @@ class QualityInspector:
         w, h = image.size
         result: dict[str, Any] = {
             "available": False,
+            "status": "unmeasured",
             "framing": framing,
-            "full_body_complete": True,
-            "standing_pose": True,
+            "full_body_complete": None,
+            "standing_pose": None,
             "face_height_ratio": 0.0,
             "max_ankle_confidence": 0.0,
             "hip_y_ratio": 0.0,
@@ -952,14 +969,19 @@ class QualityInspector:
                     result["full_body_complete"] = False
                     result["standing_pose"] = False
                     result["reasons"] = reasons
+                else:
+                    result["full_body_complete"] = True
+                    result["standing_pose"] = True
+                result["status"] = "fail" if reasons else "pass"
+            else:
+                result["status"] = "not_required"
+                result["full_body_complete"] = True
+                result["standing_pose"] = True
         elif detector_source == "yolo_cpu" and framing == "full_body":
             result["available"] = bool(self.pose_model_path.is_file())
-            if fh_ratio > 0.165:
-                result["full_body_complete"] = False
-                result["standing_pose"] = False
-                result["reasons"] = [
-                    f"face_height_ratio={fh_ratio:.3f} exceeds 0.165 (seated/close-up framing instead of standing full_body)"
-                ]
+            result["reasons"] = ["Full-body pose evidence is unavailable"]
+        elif framing != "full_body":
+            result["status"] = "not_required"
         return result
 
     def analyze_corner_artifacts(self, rgb_array: np.ndarray) -> dict[str, Any]:
@@ -1036,6 +1058,7 @@ class QualityInspector:
         im: Image.Image | None = None
         try:
             im = Image.open(path)
+            image_format = (im.format or "").upper()
             im.load()
             width, height = im.size
             if im.mode == "RGB":
@@ -1099,6 +1122,9 @@ class QualityInspector:
                 reasons.append(
                     f"Image appears blank or flat (std={std_rgb:.2f}, range={dynamic_range:.1f})"
                 )
+            valid_png = image_format == "PNG"
+            if not valid_png:
+                reasons.append(f"Image format {image_format or 'unknown'} is not PNG")
 
             detections = self.detect_anatomy(
                 rgb_im, run_pose=True, image_path=path
@@ -1144,11 +1170,11 @@ class QualityInspector:
         elif multiple_subjects:
             recommended_action = "reject_seed"
             reasons.append(f"Multiple faces detected ({face_count}) for solo subject prompt")
-        elif not dimensions_match or not non_blank or not non_nan:
+        elif not valid_png or not dimensions_match or not non_blank or not non_nan:
             recommended_action = "reject_seed"
-        elif require_full_body_pose and framing == "full_body" and not pose_info["full_body_complete"]:
+        elif require_full_body_pose and framing == "full_body" and pose_info.get("status") != "pass":
             recommended_action = "reject_seed"
-            reasons.extend(pose_info["reasons"])
+            reasons.extend(pose_info["reasons"] or ["Full-body pose evidence is unavailable"])
         elif iris["eye_drift_detected"]:
             recommended_action = "repair_eyes"
             reasons.extend(iris["drift_reasons"])
@@ -1161,7 +1187,7 @@ class QualityInspector:
         return InspectionReport(
             image_path=str(path),
             exists=True,
-            valid_png=True,
+            valid_png=valid_png,
             width=width,
             height=height,
             expected_size=expected_size,
