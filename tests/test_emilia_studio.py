@@ -228,6 +228,47 @@ def test_ledger_indexes_benchmark_memory_and_refresh_updates_rows_in_place(tmp_p
     assert refreshed["ultra"]["quality_action"] == "reject_seed"
 
 
+def test_ledger_preserves_receipt_identity_prompt_time_and_candidates(tmp_path: Path) -> None:
+    cfg = StudioConfig(
+        root_dir=ROOT,
+        app_dir=tmp_path / "app",
+        output_dir=tmp_path / "app" / "output",
+        temp_dir=tmp_path / "temp",
+    )
+    receipt = cfg.output_dir / "emilia" / "quality" / "run.run.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(json.dumps({
+        "timestamp": "2026-12-14T12:34:56+00:00",
+        "seed": 42,
+        "profile": "quality",
+        "resolved_prompt": "resolved prompt",
+        "candidates_evaluated": [{"seconds": 1.5}],
+        "attempts": [{"generation": {"seconds": 3.5}}],
+        "finishing": {"seconds": 2.0},
+        "environment_fingerprint": {"schema": 2, "artifact_provenance": {"models": {}}},
+    }), encoding="utf-8")
+
+    ledger = ExperimentLedger(tmp_path / "ledger.sqlite3", cfg)
+    ledger.record_run(
+        seed=42,
+        positive_prompt="resolved prompt",
+        receipt_path=str(receipt.resolve()),
+    )
+    row = ledger.list_recent_runs(limit=1)[0]
+    assert row["native_seconds"] == 5.0
+    assert row["total_seconds"] == 7.0
+
+    ledger.ingest_existing_artifacts(refresh=True)
+    row = ledger.list_recent_runs(limit=1)[0]
+
+    assert row["run_identity"] == f"receipt:{receipt.resolve()}"
+    assert row["timestamp"] == "2026-12-14T12:34:56+00:00"
+    assert row["positive_prompt"] == "resolved prompt"
+    assert row["resolved_prompt"] == "resolved prompt"
+    assert json.loads(row["artifact_provenance"])["schema"] == 2
+    assert row["native_seconds"] == 5.0
+    assert row["total_seconds"] == 7.0
+
 
 def test_real_seed_20261030_multi_subject_rejection() -> None:
     cfg = load_config()
