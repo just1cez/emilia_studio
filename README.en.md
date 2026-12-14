@@ -28,8 +28,8 @@ Emilia Studio orchestrates `2304×3456` character illustrations of Emilia (Re:Ze
 | :--- | :--- |
 | Stage 1 Native | Pure `waiIllustriousSDXL_v170.safetensors` (default `lora=0`, `ipadapter=0`, `skirt_ipa=0`): Pass 1 `832×1216`, 28 steps `euler_ancestral`/`normal`, CFG 5.0, `RescaleCFG 0.7` (optional `--candidates N` Pass 1 Best-of-N) → single-pass `sdxl-vae-fp16-fix` tiled VAE + center-crop Lanczos → Pass 2 `1152×1728`, 18 steps `dpmpp_2m`/`beta`, CFG 4.5, `denoise 0.40` |
 | Stage 2 Finish | `FaceDetailer` (`segm/Anzhc Face seg 640 v2 y8n.pt` anime contour segmentation, `768/1024`, crop `1.6×`, `denoise 0.28`, `drop_size 48`, `noise_mask_feather 0`); SAM hands crop `2.0×`, `512/1024`, `denoise 0.40`, soft mask (`noise_mask_feather 8`, dilated `12 px`); FP16 `channels_last` native 2× `2xNomosUni_esrgan_multijpg.safetensors` directly to `2304×3456` |
-| Creative Controls | 6 built-in scene presets, 5 outfits (cleanly rendered without LoRA bleed), 6 angles, Puck companion, ice magic, CPU-only Ollama Chinese idea compilation, `--candidates N` Pass 1 Best-of-N |
-| Process Scheduling | Default unified Stage 1+2 process reuse after `/free` + `>= 5.0 GiB` Windows commit headroom guard; automatic isolated two-process fallback on low headroom, `--isolate-stages`, or opt-in IPAdapter |
+| Creative Controls | 6 built-in scene presets, 5 outfits (rendered without LoRA bleed), 6 angles, Puck companion, ice magic, CPU-only Ollama Chinese idea compilation, `--candidates N` Pass 1 Best-of-N |
+| Process Scheduling | Reuse one process only after a successful `/free` and known Windows commit headroom `>= 5.0 GiB`; isolate when `/free` fails, headroom is unknown or low, `--isolate-stages` is set, or IPAdapter is enabled |
 
 ---
 
@@ -55,7 +55,7 @@ flowchart TB
 ```
 
 - Default pure-checkpoint runs require `1` ComfyUI cold start (`2` when commit headroom or options trigger Stage 2 isolation); Stage 2 reads Stage 1 outputs directly through `[output]` references without upload or copy.
-- Each seed writes its sibling `.run.json` receipt and ledger row as soon as it finishes or is rejected; a later failure never loses earlier results.
+- Each seed writes its sibling `.run.json` receipt and ledger row as soon as it finishes or is rejected; the receipt includes the runtime fingerprint and quality-gate decision.
 - Every graph enforces a total deadline `stage_timeout_s=900` and a current-prompt event silence watchdog `stall_timeout_s=300`; timeouts terminate only the child process Emilia started.
 - Headless `SaveImage` uses PNG compression 0 for `01_`/`02_`/`eye_repair_` intermediates, 1 for other headless outputs, and 4 in the GUI; decoded pixels are identical.
 
@@ -96,7 +96,7 @@ emilia pull all          # resumable, SHA-256 verified download of all 8 public 
 emilia doctor            # verifies commits, patches, dependency-version drift, and models
 ```
 
-`--bootstrap` is idempotent: checkouts already at their pinned commit and already-applied patches are skipped; checkouts on another commit with local changes fail cleanly without discarding work. `--install-deps` invokes pip only when installed versions differ from pins. `idea` and the bridge script also need [Ollama](https://ollama.com) with `ollama pull qwen3.5:9b`; behind a TUN fake-ip proxy Ollama may reject downloads with `redirect target not allowed ... non-public 198.18.x.x`, in which case start `ollama serve` with `HTTPS_PROXY` set.
+`--bootstrap` is idempotent: checkouts already at their pinned commit and already-applied patches are skipped; checkouts on another commit with local changes fail without discarding local changes. `--install-deps` invokes pip only when installed versions differ from pins. `idea` and the bridge script also need [Ollama](https://ollama.com) with `ollama pull qwen3.5:9b`; behind a TUN fake-ip proxy Ollama may reject downloads with `redirect target not allowed ... non-public 198.18.x.x`, in which case start `ollama serve` with `HTTPS_PROXY` set.
 
 Running `emilia` without arguments opens the interactive shell (`help <command>`, `exit`).
 
@@ -202,7 +202,7 @@ These hashes hold only on the reference workstation (CMP 40HX, PyTorch 2.13.0+cu
 
 ## Tuning Rationale (Controlled A/Bs + Local Source Checks)
 
-- **Checkpoint & zero-LoRA/IPAdapter breakthrough (Phase 28 Exp B1)**: 4-scene controlled A/B comparing `NoobAI-XL v1.1` (eps), `NoobAI-XL Vpred v1.0` (v-pred + ZSNR), and `waiIllustriousSDXL_v170` with zero LoRA and zero IPAdapter. `WAI v17.0` won across all 4 scenes, natively rendering Emilia's royal dress and purple V-cuff ankle boots without LoRA/IPAdapter while eliminating outfit bleed on `frozen-bond` and `nightgown` and dropping `~4.46 GiB` of Stage 1 auxiliary models.
+- **Checkpoint & zero-LoRA/IPAdapter comparison (Phase 28 Exp B1)**: 4-scene controlled A/B comparing `NoobAI-XL v1.1` (eps), `NoobAI-XL Vpred v1.0` (v-pred + ZSNR), and `waiIllustriousSDXL_v170` with zero LoRA and zero IPAdapter. `WAI v17.0` rendered all 4 scenes with Emilia's royal dress and purple V-cuff ankle boots without LoRA/IPAdapter, while eliminating outfit bleed on `frozen-bond` and `nightgown` and dropping `~4.46 GiB` of Stage 1 auxiliary models.
 - **Native 2× upscaler (Phase 28 Exp B2)**: 1:1 `2304×3456` crop comparison of `2xNomosUni_span_multijpg_ldl`, `RealESRGAN_x4plus_anime_6B` (4×→0.5×), and `2xNomosUni_esrgan_multijpg`. Native 2× `2xNomosUni_esrgan_multijpg` preserved delicate cheek blush strokes and hair gradients while removing the `4608×6912` intermediate tensor and `ImageScaleBy` downsample.
 - **Anime face segmentation (Phase 28 Exp B3)**: `Anzhc Face seg 640 v4 y11n` hallucinated 13 white roses as small faces on `seed=20261027` (`207.9 s` finish); `segm/Anzhc Face seg 640 v2 y8n.pt` with `drop_size=48` gave zero false positives and the highest true-face confidence (`0.904`).
 - **CLIP skip**: ComfyUI's `SDXLClipModel` (`app/comfy/sdxl_clip.py`) natively takes the penultimate layer of both `clip_l` and `clip_g` (WebUI CLIP Skip 2), matching Illustrious-XL training. Graphs omit `CLIPSetLastLayer`.
@@ -237,7 +237,7 @@ render-emilia-quality.ps1 · start-comfyui.ps1 · ollama_comfyui_bridge.py · gp
 config.example.toml · models_manifest.json (8 public required models, references, pinned commits and patches, inference torch build) · requirements-inference.txt (exact inference-environment pins)
 ```
 
-`app/` is ignored by Git. It is not a clean upstream checkout; upgrading ComfyUI or a custom node requires regenerating its patch.
+`app/` is ignored by Git. It is an upstream checkout with tracked patches; upgrading ComfyUI or a custom node requires regenerating its patch.
 
 ### Optional CMP 40HX Safe GPU Profile & Scheduled Task
 

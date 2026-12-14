@@ -15,7 +15,7 @@
 Emilia Studio 在 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 之上编排《Re:Zero》爱蜜莉雅的 `2304×3456` 角色插画生成。目标参考机为 **NVIDIA CMP 40HX（8 GiB，Turing CC 7.5 矿卡）+ Intel Xeon E5-2690 v2 + 受限的 Windows 提交内存**，围绕低显存、低提交峰值与高画质确定性设计：
 
 - **纯底模零 LoRA / 零 IPAdapter 默认管线（v3.0）**：升级至 `waiIllustriousSDXL_v170.safetensors` 后无需外部 LoRA 或 `CLIP-ViT-H` / IPAdapter 即可稳定还原爱蜜莉雅官服与异服，Stage 1 少载入约 `4.46 GiB` 权重；清单缩减至 **8 个 100% 公开可下载模型（约 `7.6 GiB`）**，不再需要手动放置私有 LoRA。
-- **提交内存审计的自适应进程调度**：默认纯底模路径在 Stage 1 与 Stage 2 之间执行 `POST /free` 并检查 Windows 提交内存余量（`>= 5.0 GiB`），余量充足时复用同一个 ComfyUI 进程（单图墙钟约 `144 s`）；余量偏紧、`--isolate-stages` 或启用可选 IPAdapter 时自动回退到双进程隔离，避免提交内存耗尽。
+- **提交内存审计的自适应进程调度**：默认纯底模路径在 Stage 1 与 Stage 2 之间执行成功的 `POST /free` 并检查已知的 Windows 提交内存余量（`>= 5.0 GiB`），满足条件时复用同一个 ComfyUI 进程（单图墙钟约 `144 s`）；`/free` 失败、余量未知或不足、`--isolate-stages` 或启用可选 IPAdapter 时使用双进程隔离。
 - **确定性控制器 + 固定 commit 运行时**：顶层 `emilia_studio/`（Wheel 与 `emilia.exe`）只含调度、声明式构建器、CPU 质检与账本，不含推理依赖；`app/` 是固定 commit 的 ComfyUI 与三个自定义节点加 `patches/*.patch` 源码补丁，由 `emilia doctor` 逐项校验。同一参数永远生成同一张图，从不按本机文件暗中改写工作流。
 
 ---
@@ -55,7 +55,7 @@ flowchart TB
 ```
 
 - 纯底模默认路径仅冷启动 `1` 个 ComfyUI 进程（回退隔离时最多 `2` 个）；Stage 2 通过 `[output]` 引用直接读取 Stage 1 落盘文件，不上传、不复制。
-- 每个种子在完成或被拒的那一刻写回执并入账本；后续种子异常不影响已有结果。
+- 每个种子在完成或被拒的那一刻写回执并入账本；回执包含运行环境指纹和质检决策；后续种子异常不影响已有结果。
 - 每张图有总期限 `stage_timeout_s=900` 与当前任务事件静默期限 `stall_timeout_s=300`；超时只回收自己启动的子进程，从不停止端口上已有的外部服务。
 - 无界面 `SaveImage` 对 `01_`/`02_`/`eye_repair_` 中间图用 PNG 压缩级别 0，其余无界面输出级别 1，GUI 保持 4；解码像素完全一致。
 
@@ -95,7 +95,7 @@ emilia pull all          # 断点续传 + SHA-256 校验，自动下载全部 8 
 emilia doctor            # 校验 commit、补丁、依赖版本漂移与模型完整性
 ```
 
-`--bootstrap` 可重复执行：已在固定 commit 的检出和已打的补丁直接跳过；检出不在固定 commit 且有本地改动时报错，绝不丢弃改动。`--install-deps` 仅在版本与固定值不符时调用 pip。`idea` 与桥接脚本另需 [Ollama](https://ollama.com) 和 `ollama pull qwen3.5:9b`；若代理工作在 TUN fake-ip 模式，Ollama 会以 `redirect target not allowed ... non-public 198.18.x.x` 拒绝下载，启动 `ollama serve` 时带上 `HTTPS_PROXY` 即可。
+`--bootstrap` 可重复执行：已在固定 commit 的检出和已打的补丁直接跳过；检出不在固定 commit 且有本地改动时报错，保留本地改动。`--install-deps` 仅在版本与固定值不符时调用 pip。`idea` 与桥接脚本另需 [Ollama](https://ollama.com) 和 `ollama pull qwen3.5:9b`；若代理工作在 TUN fake-ip 模式，Ollama 会以 `redirect target not allowed ... non-public 198.18.x.x` 拒绝下载，启动 `ollama serve` 时带上 `HTTPS_PROXY` 即可。
 
 无参数运行 `emilia` 进入交互式终端（`help <子命令>`，`exit` 退出）。
 
@@ -201,7 +201,7 @@ emilia clean --older-than-hours 1 [--dry-run]     # 正在运行的渲染目录�
 
 ## 调参依据（对照实验 + 本地源码核对）
 
-- **底模与零 LoRA/IPAdapter 突破（Phase 28 Exp B1）**：4 场景控制变量 A/B 对比 `NoobAI-XL v1.1`（eps）、`NoobAI-XL Vpred v1.0`（v-pred + ZSNR）与 `waiIllustriousSDXL_v170`，`WAI v17.0` 在不挂任何 LoRA/IPAdapter 时即可原生准确还原白紫官服、紫色 V 口短靴及建筑光影，同时彻底杜绝异服（`frozen-bond`、`nightgown`）的官服串色，并省去 `~4.46 GiB` 辅助权重加载。
+- **底模与零 LoRA/IPAdapter 对比（Phase 28 Exp B1）**：4 场景控制变量 A/B 对比 `NoobAI-XL v1.1`（eps）、`NoobAI-XL Vpred v1.0`（v-pred + ZSNR）与 `waiIllustriousSDXL_v170`，`WAI v17.0` 在不挂任何 LoRA/IPAdapter 时即可原生准确还原白紫官服、紫色 V 口短靴及建筑光影，同时杜绝异服（`frozen-bond`、`nightgown`）的官服串色，并省去 `~4.46 GiB` 辅助权重加载。
 - **原生 2× 超分（Phase 28 Exp B2）**：1:1 `2304×3456` 裁图对比 `2xNomosUni_span_multijpg_ldl`、`RealESRGAN_x4plus_anime_6B`（4×→0.5×）与 `2xNomosUni_esrgan_multijpg`，后者既保留细腻的脸颊腮红笔触与发丝渐变，又省去 `4608×6912` 中间张量与缩图节点。
 - **动漫人脸分割（Phase 28 Exp B3）**：`Anzhc Face seg 640 v4 y11n` 在白蔷薇背景误检 13 朵花为小脸（精修暴涨至 `207.9 s`）；选用 `segm/Anzhc Face seg 640 v2 y8n.pt` + `drop_size=48`，零误检且真脸置信度最高（`0.904`）。
 - **CLIP Skip**：ComfyUI 的 `SDXLClipModel`（`app/comfy/sdxl_clip.py`）默认对 `clip_l` 与 `clip_g` 均取倒数第二层（等同 WebUI CLIP Skip 2），与 Illustrious-XL 训练一致，图中不插入 `CLIPSetLastLayer`。
@@ -236,7 +236,7 @@ render-emilia-quality.ps1 · start-comfyui.ps1 · ollama_comfyui_bridge.py · gp
 config.example.toml · models_manifest.json（8 个公开必需模型、参考图、固定 commit 与补丁、推理环境 torch 版本）· requirements-inference.txt（推理环境精确版本）
 ```
 
-`app/` 整目录被 Git 忽略。它不是干净的上游检出；升级 ComfyUI 或自定义节点后必须重新生成对应补丁。
+`app/` 整目录被 Git 忽略。它是带有跟踪补丁的上游检出；升级 ComfyUI 或自定义节点后必须重新生成对应补丁。
 
 ### 可选 CMP 40HX GPU 安全功耗档与计划任务
 
